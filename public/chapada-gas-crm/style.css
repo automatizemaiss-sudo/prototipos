@@ -100,7 +100,7 @@ textarea { resize: vertical; min-height: 110px; line-height: 1.5; }
 .chip.inativo { background: #eef1f6; color: #66758a; }
 
 /* ---------- overview ---------- */
-.today { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 8px; }
+.today { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px; }
 .today-box { border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
 .today-box strong { font-size: 40px; font-weight: 800; letter-spacing: -1.5px; display: block; line-height: 1.1; }
 .today-box p { font-weight: 700; margin: 8px 0 6px; font-size: 15px; }
@@ -260,9 +260,27 @@ h1 { color: #0b3a1d; }
 .money-total span { color: #7a5200; font-size: 13px; font-weight: 600; }
 .money-total strong { display: block; font-size: 38px; font-weight: 800; letter-spacing: -1.5px; color: #8a4b00; margin: 4px 0; }
 .money-total small { color: #7a5200; font-size: 12px; }
-.money-split { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.money-split { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .money-split > div { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 16px 18px; font-size: 13px; color: var(--muted); }
 .money-split b { display: block; font-size: 30px; font-weight: 800; letter-spacing: -1px; color: var(--ink); }
 .money-split small { display: block; margin-top: 4px; font-size: 12px; }
 @media (max-width: 1150px) { .money-grid { grid-template-columns: 1fr; } }
+@media (max-width: 800px) { .money-split { grid-template-columns: 1fr; } }
+
+/* ---------- ordenação, atalhos, valores ---------- */
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--ink); }
+th.sortable .arrow { margin-left: 6px; font-size: 10px; opacity: .35; }
+th.sortable.sorted { color: var(--ink); }
+th.sortable.sorted .arrow { opacity: 1; color: var(--blue); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chipbtn { border: 1px solid var(--line); background: #fff; border-radius: 20px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; }
+.chipbtn:hover { border-color: #b5d9c0; }
+.chipbtn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+.section-title { font-size: 18px; font-weight: 800; color: #0b3a1d; letter-spacing: -.3px; }
+.today-box .rs { font-size: 20px; font-weight: 800; color: #8a4b00; letter-spacing: -.5px; margin-bottom: 8px; }
+.today-box .rs span { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.money-split > div.hl { background: #fff3d6; border-color: #f1d9a6; color: #7a5200; }
+.money-split > div.hl b { color: #8a4b00; }
+@media (max-width: 1150px) { .money-split { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 800px) { .money-split { grid-template-columns: 1fr; } }

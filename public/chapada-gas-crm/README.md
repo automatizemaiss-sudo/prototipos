@@ -19,9 +19,10 @@ Abra http://localhost:8123 (ou abra o `index.html` direto no navegador).
 - **Recontato automático**: após X dias sem resposta, reenvia até o máximo de mensagens definido; quem compra sai da lista, quem esgota as tentativas fica marcado.
 - **Campanhas manuais** (promoção, sorteio, aviso) para segmentos ou clientes selecionados, com intervalo aleatório entre envios.
 - **Vendas** vinculadas à campanha de origem.
-- **Importação de planilha CSV** (com modelo para baixar, aceita histórico de compras antigas).
-- **Erros de cadastro** (telefone/data inválidos) com correção na própria tela.
+- **Importação de planilha** (Excel ou CSV, com pré-visualização e modelo para baixar; aceita histórico de compras antigas).
 
 ## Publicar no GitHub Pages
 
 Envie `index.html`, `style.css` e `app.js` para a raiz do repositório e ative Pages (branch `main`, pasta `/`).
+
+Bairros, DDD (42) e nomes são fictícios, usando bairros reais de Ponta Grossa.

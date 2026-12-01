@@ -59,7 +59,7 @@ const PRODUCTS = {
   P20: { label: 'Botijão P20 (20 kg)', short: 'P20', price: 198, cycle: 45 },
   P45: { label: 'Botijão P45 (45 kg)', short: 'P45', price: 455, cycle: 75 },
 };
-const BAIRROS = ['Centro', 'Jardim Primavera', 'Vila Nova', 'São Jorge', 'Bela Vista', 'Alto da Serra', 'Jardim das Flores', 'Santa Luzia', 'Boa Esperança', 'Parque Industrial'];
+const BAIRROS = ['Centro', 'Uvaranas', 'Oficinas', 'Nova Rússia', 'Órfãs', 'Jardim Carvalho', 'Boa Vista', 'Ronda', 'Contorno', 'Neves', 'Chapada', 'Cará-Cará', 'Olarias', 'Jardim América'];
 const FIRST = ['Maria', 'José', 'Ana', 'João', 'Antônio', 'Francisca', 'Carlos', 'Paulo', 'Lucas', 'Marcos', 'Juliana', 'Fernanda', 'Rafael', 'Camila', 'Pedro', 'Luciana', 'Gabriel', 'Patrícia', 'Roberto', 'Sandra', 'Eduardo', 'Aline', 'Fábio', 'Renata', 'Sérgio', 'Cláudia', 'Diego', 'Vanessa', 'Wellington', 'Simone'];
 const LAST = ['Silva', 'Santos', 'Oliveira', 'Souza', 'Pereira', 'Lima', 'Costa', 'Ferreira', 'Rodrigues', 'Almeida', 'Nascimento', 'Carvalho', 'Gomes', 'Martins', 'Araújo', 'Ribeiro', 'Barbosa', 'Rocha', 'Dias', 'Moreira'];
 
@@ -112,7 +112,7 @@ function genClients(n) {
     const dates = [addDays(TODAY, -offset)];
     for (let j = 1; j < k; j++) dates.unshift(addDays(dates[0], -Math.round(trueCycle * (0.82 + r() * 0.36))));
     const bw = Math.floor(Math.pow(r(), 1.7) * BAIRROS.length);
-    const phone = '5565' + '9' + String(10000000 + Math.floor(r() * 89999999));
+    const phone = '5542' + '9' + String(10000000 + Math.floor(r() * 89999999));
     out.push(makeClient({
       name, phone, bairro: BAIRROS[bw], product, history: dates,
       value: Math.round(PRODUCTS[product].price + (r() < 0.25 ? 5 : 0) - (r() < 0.2 ? 7 : 0)),
@@ -172,18 +172,11 @@ campaigns.forEach(c => {
 });
 let nextCampaignId = 5;
 
-const errors = [
-  { id: 1, name: 'Dona Lourdes', phone: '65 9912', bairro: 'Centro', date: toISO(addDays(TODAY, -12)), reason: 'Telefone incompleto' },
-  { id: 2, name: 'Mercadinho do Zé', phone: '(65) 3321-0987', bairro: 'Vila Nova', date: '31/02/2026', reason: 'Data da compra inválida' },
-  { id: 3, name: 'Sr. Raimundo', phone: '6599', bairro: 'São Jorge', date: toISO(addDays(TODAY, -25)), reason: 'Telefone incompleto' },
-  { id: 4, name: 'Adriana Mota', phone: 'sem telefone', bairro: 'Bela Vista', date: toISO(addDays(TODAY, -8)), reason: 'Telefone ausente' },
-];
-let nextErrorId = 5;
 
 /* =====================================================================
    Estado
    ===================================================================== */
-const defaultFilters = () => ({ q: '', bairro: '', produto: '', situacao: '', de: '', ate: '', ordem: 'recente' });
+const defaultFilters = () => ({ q: '', bairro: '', produto: '', situacao: '', de: '', ate: '', diasDe: '', diasAte: '' });
 const state = {
   view: 'overview',
   page: 1,
@@ -195,6 +188,8 @@ const state = {
   auto: { enabled: true, days: 3, hour: '09:00', msg: AUTO_MSG },
   wa: { connected: true, qr: false },
   pending: null,
+  sort: { key: 'last', dir: 'desc' },
+  salesSort: { key: 'date', dir: 'desc' },
   recontact: { enabled: true, afterDays: 2, maxTries: 3, hour: '10:00', msg: 'Oi, {nome}! Passando para saber se você ainda precisa de gás por aí 😊\nPosso levar um botijão hoje no {bairro}? É só responder *SIM*.' },
 };
 const PAGE = 15;
@@ -208,7 +203,8 @@ const BASE_SEGMENTS = [
   { id: 'fieis', name: 'Clientes fiéis', desc: '5 ou mais compras com ciclo calculado.', f: { minCompras: 5 } },
   { id: 'comercial', name: 'Comércios e botijão P45', desc: 'Compradores do botijão industrial de 45 kg.', f: { produto: 'P45' } },
 ];
-const allSegments = () => [...BASE_SEGMENTS, ...state.customSegments];
+const bairroSegments = () => BAIRROS.map(b => ({ id: 'b:' + b, name: b, label: 'Bairro: ' + b, f: { bairro: b } }));
+const allSegments = () => [...BASE_SEGMENTS, ...state.customSegments, ...bairroSegments()];
 
 /* =====================================================================
    Filtros
@@ -228,7 +224,21 @@ function matchSituacao(c, s) {
     default: return true;
   }
 }
-function applyFilters(f) {
+const CLIENT_SORT = {
+  name: c => norm(c.name), phone: c => c.phone, bairro: c => norm(c.bairro), product: c => c.product,
+  last: c => +lastBuy(c), value: c => c.value, cycle: c => cycleInfo(c).days, next: c => +nextBuy(c),
+};
+const cmp = (a, b) => (typeof a === 'string' ? a.localeCompare(b, 'pt-BR') : a - b);
+function sortHead(label, key, sort, action, cls = '') {
+  const on = sort.key === key;
+  return `<th class="sortable ${cls} ${on ? 'sorted' : ''}" data-action="${action}" data-k="${key}" aria-sort="${on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Ordenar">${label}<span class="arrow">${on ? (sort.dir === 'asc' ? '▲' : '▼') : '⇅'}</span></th>`;
+}
+function toggleSort(sort, key) {
+  if (sort.key === key) sort.dir = sort.dir === 'asc' ? 'desc' : 'asc';
+  else { sort.key = key; sort.dir = 'asc'; }
+}
+
+function applyFilters(f, sort = { key: 'last', dir: 'desc' }) {
   const q = norm(f.q || '');
   let list = clients.filter(c => {
     if (q && !norm(c.name).includes(q) && !c.phone.includes(q.replace(/\D/g, '') || '§')) return false;
@@ -238,16 +248,13 @@ function applyFilters(f) {
     if (f.minCompras && (c.history.length < f.minCompras)) return false;
     if (f.de && lastBuy(c) < fromISO(f.de)) return false;
     if (f.ate && lastBuy(c) > fromISO(f.ate)) return false;
+    const dl = daysLeft(c);
+    if (f.diasDe !== undefined && f.diasDe !== '' && dl < +f.diasDe) return false;
+    if (f.diasAte !== undefined && f.diasAte !== '' && dl > +f.diasAte) return false;
     return true;
   });
-  const sorters = {
-    recente: (a, b) => lastBuy(b) - lastBuy(a),
-    antiga: (a, b) => lastBuy(a) - lastBuy(b),
-    proxima: (a, b) => nextBuy(a) - nextBuy(b),
-    valor: (a, b) => b.value - a.value,
-    nome: (a, b) => a.name.localeCompare(b.name, 'pt-BR'),
-  };
-  return list.sort(sorters[f.ordem || 'recente']);
+  const get = CLIENT_SORT[sort.key] || CLIENT_SORT.last, m = sort.dir === 'asc' ? 1 : -1;
+  return list.sort((a, b) => m * cmp(get(a), get(b)) || a.name.localeCompare(b.name, 'pt-BR'));
 }
 
 /* =====================================================================
@@ -274,13 +281,12 @@ const VIEWS = {
   segments: { label: 'Segmentações', icon: 'filter', title: 'Segmentações', sub: 'Públicos prontos e salvos para disparar no momento certo.' },
   campaigns: { label: 'Campanhas', icon: 'send', title: 'Campanhas', sub: 'Lembretes automáticos, promoções e sorteios enviados pelo WhatsApp.' },
   sales: { label: 'Vendas', icon: 'bag', title: 'Vendas', sub: 'Registre as compras. Cada venda recalcula o ciclo de consumo do cliente.' },
-  errors: { label: 'Erros de Cadastro', icon: 'clip', title: 'Erros de Cadastro', sub: 'Cadastros que não puderam entrar na base. Corrija para receberem mensagens.' },
   whatsapp: { label: 'Conexão WhatsApp', icon: 'sync', title: 'Conexão WhatsApp', sub: 'O número que dispara as mensagens para os seus clientes.' },
 };
 
 function renderChrome() {
   $('#nav').innerHTML = Object.entries(VIEWS).map(([k, v]) =>
-    `<button data-action="nav" data-view="${k}" class="${state.view === k ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span>${k === 'errors' && errors.length ? `<em class="count" style="font-style:normal">${errors.length}</em>` : ''}</button>`).join('');
+    `<button data-action="nav" data-view="${k}" class="${state.view === k ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span></button>`).join('');
   const v = VIEWS[state.view];
   $('#title').textContent = v.title;
   $('#subtitle').textContent = v.sub;
@@ -324,6 +330,8 @@ const bars = (rows, max, extra = '') => rows.map(r => `
    Visão geral
    ===================================================================== */
 function viewOverview() {
+  const sumC = l => l.reduce((s, c) => s + c.value, 0);
+  const sumM = l => l.reduce((s, x) => s + x.c.value, 0);
   const follow = clients.filter(c => matchSituacao(c, 'followup'));
   const auto = state.auto.enabled ? clients.filter(c => matchSituacao(c, 'auto')) : [];
   const recent = clients.filter(c => sinceLast(c) <= 30).length;
@@ -331,46 +339,29 @@ function viewOverview() {
   const env = campaigns.reduce((s, c) => s + c.enviados, 0);
   const resp = campaigns.reduce((s, c) => s + c.respondidos, 0);
 
-  const mesa = clients.map(c => ({ c, m: mesaInfo(c) })).filter(x => x.m);
-  const sum = l => l.reduce((s, x) => s + x.c.value, 0);
-  const hot = mesa.filter(x => x.m.replied), cold = mesa.filter(x => !x.m.replied), dueL = mesa.filter(x => x.m.due), spent = mesa.filter(x => x.m.exhausted);
-  const top = mesa.slice().sort((a, b) => (b.m.replied - a.m.replied) || b.c.value - a.c.value || b.m.silent - a.m.silent).slice(0, 5);
-
   const days = Array.from({ length: 14 }, (_, i) => ({ i, n: clients.filter(c => daysLeft(c) === i).length }));
   const maxDay = Math.max(...days.map(d => d.n), 1);
-
   const byBairro = BAIRROS.map(b => ({ label: b, key: b, n: clients.filter(c => c.bairro === b).length, action: 'filter-bairro' })).sort((a, b) => b.n - a.n).slice(0, 7);
   const byProd = Object.entries(PRODUCTS).map(([k, p]) => ({ label: p.label, n: clients.filter(c => c.product === k).length }));
   const calc = clients.filter(c => !cycleInfo(c).est).length;
   const avg = Math.round(clients.filter(c => !cycleInfo(c).est).reduce((s, c) => s + cycleInfo(c).days, 0) / Math.max(calc, 1));
+
+  const mesa = clients.map(c => ({ c, m: mesaInfo(c) })).filter(x => x.m);
+  const hot = mesa.filter(x => x.m.replied), cold = mesa.filter(x => !x.m.replied), dueL = mesa.filter(x => x.m.due), spent = mesa.filter(x => x.m.exhausted);
+  const top = mesa.slice().sort((a, b) => (b.m.replied - a.m.replied) || b.c.value - a.c.value || b.m.silent - a.m.silent).slice(0, 5);
 
   return `<div class="stack">
     <div class="card">
       <h2>Retornos de hoje</h2>
       <p class="sub">Inclui clientes que passaram da data prevista · ${state.auto.enabled ? `aviso automático às ${state.auto.hour}` : 'aviso automático desligado'}</p>
       <div class="today">
-        <div class="today-box"><strong>${follow.length}</strong><p>clientes para chamar hoje</p><small class="sub">Passaram da data prevista de recompra e ainda não compraram.</small><br><button class="link" data-action="go-filter" data-v="followup">Ver clientes</button></div>
-        <div class="today-box hot"><strong>${auto.length}</strong><p>clientes serão avisados automaticamente</p><small class="sub">Faltam ${plural(state.auto.days, 'dia', 'dias')} para acabar o gás deles.</small><br><button class="link" data-action="go-filter" data-v="auto">Ver clientes</button></div>
-        <div class="today-box warm"><strong>${dueL.length}</strong><p>leads sem resposta para recontatar</p><small class="sub">${state.recontact.enabled ? `Recontato automático às ${state.recontact.hour}` : 'Recontato automático desligado'} · ${brl(sum(dueL))} em jogo.</small><br><button class="link" data-action="go-filter" data-v="recontato">Ver leads</button></div>
+        <div class="today-box"><strong>${follow.length}</strong><p>clientes para chamar hoje</p>
+          <div class="rs">${brl(sumC(follow))} <span>em vendas possíveis</span></div>
+          <small class="sub">Passaram da data prevista de recompra e ainda não compraram.</small><br><button class="link" data-action="go-filter" data-v="followup">Ver clientes</button></div>
+        <div class="today-box hot"><strong>${auto.length}</strong><p>clientes serão avisados automaticamente</p>
+          <div class="rs">${brl(sumC(auto))} <span>em vendas possíveis</span></div>
+          <small class="sub">Faltam ${plural(state.auto.days, 'dia', 'dias')} para acabar o gás deles.</small><br><button class="link" data-action="go-filter" data-v="auto">Ver clientes</button></div>
       </div>
-    </div>
-
-    <div class="card money-card">
-      <div class="card-head"><div><h2>Dinheiro que ficou na mesa</h2><p class="sub">Clientes que receberam mensagem, pararam de responder e ainda não compraram.</p></div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-action="mesa-view">Ver todos</button><button class="btn flame" data-action="recontact-all" ${dueL.length ? '' : 'disabled'}>Recontatar agora (${dueL.length})</button></div></div>
-      <div class="money-grid">
-        <div class="money-total"><span>Potencial de venda parado</span><strong>${brl(sum(mesa))}</strong><small>${plural(mesa.length, 'lead', 'leads')} · pelo último valor pago de cada um</small></div>
-        <div class="money-split">
-          <div><b>${hot.length}</b>responderam e sumiram<small>${brl(sum(hot))} · mais quentes</small></div>
-          <div><b>${cold.length}</b>nunca responderam<small>${brl(sum(cold))}</small></div>
-          <div><b>${spent.length}</b>sem tentativas restantes<small>vale ligar ou descartar</small></div>
-        </div>
-      </div>
-      ${top.length ? `<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Bairro</th><th>Situação</th><th>Último contato</th><th>Mensagens</th><th class="num">Potencial</th></tr></thead><tbody>
-        ${top.map(({ c, m }) => `<tr class="clickable" data-action="detail" data-id="${c.id}"><td class="name">${esc(c.name)}</td><td>${esc(c.bairro)}</td>
-          <td><span class="badge ${m.replied ? 'amber' : ''}">${m.replied ? 'Parou de responder' : 'Nunca respondeu'} · ${m.silent}d</span></td><td>${fmtDate(c.contact.date)}</td>
-          <td>${m.tries}${m.exhausted ? ' <span class="badge red">esgotou</span>' : m.due ? ' <span class="badge green">pode recontatar</span>' : ''}</td><td class="num">${brl(c.value)}</td></tr>`).join('')}
-      </tbody></table></div>` : '<div class="empty">Nenhum lead parado. Tudo respondido ou comprado. 🎉</div>'}
     </div>
 
     <div class="kpis">
@@ -395,10 +386,29 @@ function viewOverview() {
         <div class="barlist" style="margin-top:10px">${bars(byBairro, byBairro[0].n)}</div></div>
       <div class="card"><h2>Perfil da base</h2><p class="sub">Produto mais recente de cada cliente.</p>
         <div class="barlist plain" style="margin-top:10px">${byProd.map(p => `<div class="row"><span>${p.label}</span><b>${p.n}</b></div>`).join('')}
-          <div class="row"><span>Ciclo médio de consumo (P13 e outros)</span><b>${avg} dias</b></div>
+          <div class="row"><span>Ciclo médio de consumo</span><b>${avg} dias</b></div>
           <div class="row"><span>Com ciclo calculado (2+ compras)</span><b>${calc} de ${clients.length}</b></div></div>
         <div class="progress" style="margin-top:6px"><i style="width:${pct(calc, clients.length)}%"></i></div>
       </div>
+    </div>
+
+    <div class="card money-card">
+      <div class="card-head"><div><h2>Dinheiro que ficou na mesa</h2><p class="sub">Clientes que receberam mensagem, pararam de responder e ainda não compraram.</p></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-action="mesa-view">Ver todos</button><button class="btn flame" data-action="recontact-all" ${dueL.length ? '' : 'disabled'}>Recontatar agora (${dueL.length})</button></div></div>
+      <div class="money-grid">
+        <div class="money-total"><span>Potencial de venda parado</span><strong>${brl(sumM(mesa))}</strong><small>${plural(mesa.length, 'lead', 'leads')} · pelo último valor pago de cada um</small></div>
+        <div class="money-split">
+          <div class="hl"><b>${dueL.length}</b>leads sem resposta para recontatar<small>${brl(sumM(dueL))} · ${state.recontact.enabled ? 'automático às ' + state.recontact.hour : 'automático desligado'}</small></div>
+          <div><b>${hot.length}</b>responderam e sumiram<small>${brl(sumM(hot))} · mais quentes</small></div>
+          <div><b>${cold.length}</b>nunca responderam<small>${brl(sumM(cold))}</small></div>
+          <div><b>${spent.length}</b>sem tentativas restantes<small>vale ligar ou descartar</small></div>
+        </div>
+      </div>
+      ${top.length ? `<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Bairro</th><th>Situação</th><th>Último contato</th><th>Mensagens</th><th class="num">Potencial</th></tr></thead><tbody>
+        ${top.map(({ c, m }) => `<tr class="clickable" data-action="detail" data-id="${c.id}"><td class="name">${esc(c.name)}</td><td>${esc(c.bairro)}</td>
+          <td><span class="badge ${m.replied ? 'amber' : ''}">${m.replied ? 'Parou de responder' : 'Nunca respondeu'} · ${m.silent}d</span></td><td>${fmtDate(c.contact.date)}</td>
+          <td>${m.tries}${m.exhausted ? ' <span class="badge red">esgotou</span>' : m.due ? ' <span class="badge green">pode recontatar</span>' : ''}</td><td class="num">${brl(c.value)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">Nenhum lead parado. Tudo respondido ou comprado. 🎉</div>'}
     </div>
   </div>`;
 }
@@ -406,6 +416,8 @@ function viewOverview() {
 /* =====================================================================
    Clientes
    ===================================================================== */
+const PRAZOS = [['Hoje', '0', '0'], ['Até 3 dias', '0', '3'], ['Até 7 dias', '0', '7'], ['Até 15 dias', '0', '15'], ['Até 30 dias', '0', '30'], ['Já passou da data', '', '-1']];
+
 function filtersHTML() {
   const f = state.filters;
   const sel = (key, opts) => `<select data-filter="${key}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${f[key] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
@@ -424,14 +436,16 @@ function filtersHTML() {
       <label class="f span2"><span>Situação do gás</span>${sel('situacao', [['', 'Todas'], ['mesa', 'Dinheiro na mesa (sem resposta)'], ['recontato', 'Recontatar hoje'], ['janela', 'Acaba em até 3 dias'], ['semana', 'Acaba em até 7 dias'], ['auto', 'Aviso automático de hoje'], ['followup', 'Chamar hoje (passou da data)'], ['atrasado', 'Passaram da data'], ['emdia', 'Em dia (mais de 7 dias)'], ['inativo', 'Inativos (+60 dias)']])}</label>
       <label class="f"><span>Última compra, de</span><input type="date" data-filter="de" value="${esc(f.de)}"></label>
       <label class="f"><span>Até</span><input type="date" data-filter="ate" value="${esc(f.ate)}"></label>
-      <label class="f span2"><span>Ordenação</span>${sel('ordem', [['recente', 'Compra mais recente'], ['proxima', 'Gás acaba primeiro'], ['antiga', 'Compra mais antiga'], ['valor', 'Maior valor pago'], ['nome', 'Nome (A–Z)']])}</label>
+      <label class="f"><span>Gás acaba em, de (dias)</span><input type="number" data-filter="diasDe" value="${esc(f.diasDe)}" placeholder="ex.: 0"></label>
+      <label class="f"><span>até (dias)</span><input type="number" data-filter="diasAte" value="${esc(f.diasAte)}" placeholder="ex.: 7"></label>
+      <div class="f span2"><span>Atalhos: quando o gás acaba</span><div class="chips">${PRAZOS.map(([l, de, ate]) => `<button type="button" class="chipbtn ${f.diasDe === de && f.diasAte === ate ? 'active' : ''}" data-action="prazo" data-de="${de}" data-ate="${ate}">${l}</button>`).join('')}</div></div>
     </div>
     <div id="results" style="margin-top:20px">${resultsHTML()}</div>
   </div>`;
 }
 
 function resultsHTML() {
-  const list = applyFilters(state.filters);
+  const list = applyFilters(state.filters, state.sort);
   const pages = Math.max(1, Math.ceil(list.length / PAGE));
   state.page = Math.min(state.page, pages);
   const slice = list.slice((state.page - 1) * PAGE, state.page * PAGE);
@@ -449,7 +463,7 @@ function resultsHTML() {
     <p class="sub" style="margin-bottom:10px">${plural(list.length, 'cliente encontrado', 'clientes encontrados')}</p>
     <div class="table-wrap"><table>
       <thead><tr><th><input type="checkbox" data-action="toggle-page" ${allOnPage ? 'checked' : ''} aria-label="Selecionar página"></th>
-        <th>Cliente</th><th>Telefone</th><th>Bairro</th><th>Produto</th><th>Última compra</th><th class="num">Valor pago</th><th>Compra a cada</th><th>Gás acaba</th></tr></thead>
+        ${sortHead('Cliente', 'name', state.sort, 'sort')}${sortHead('Telefone', 'phone', state.sort, 'sort')}${sortHead('Bairro', 'bairro', state.sort, 'sort')}${sortHead('Produto', 'product', state.sort, 'sort')}${sortHead('Última compra', 'last', state.sort, 'sort')}${sortHead('Valor pago', 'value', state.sort, 'sort', 'num')}${sortHead('Compra a cada', 'cycle', state.sort, 'sort')}${sortHead('Gás acaba', 'next', state.sort, 'sort')}</tr></thead>
       <tbody>${slice.map(c => `
         <tr class="clickable" data-action="detail" data-id="${c.id}">
           <td><input type="checkbox" data-action="toggle-row" data-id="${c.id}" ${state.sel.has(c.id) ? 'checked' : ''} aria-label="Selecionar ${esc(c.name)}"></td>
@@ -468,20 +482,32 @@ const viewClients = () => `<div class="stack">${filtersHTML()}</div>`;
    Segmentações
    ===================================================================== */
 function viewSegments() {
+  const card = s => {
+    const n = applyFilters(s.f).filter(c => c.optIn).length;
+    return `<div class="card seg">
+      <div style="display:flex;justify-content:space-between;gap:8px"><h3>${esc(s.name)}</h3>${s.custom ? '<span class="badge blue">Salvo</span>' : ''}</div>
+      <div class="n">${n}</div>
+      <p class="sub">${esc(s.desc || 'Segmento salvo a partir dos filtros de Clientes.')}</p>
+      <div class="actions">
+        <button class="btn sm" data-action="seg-view" data-id="${s.id}">Ver clientes</button>
+        <button class="btn sm flame" data-action="seg-campaign" data-id="${s.id}">Criar campanha</button>
+        ${s.custom ? `<button class="link danger" data-action="seg-delete" data-id="${s.id}">Excluir</button>` : ''}
+      </div></div>`;
+  };
+  const bairros = bairroSegments().map(s => ({
+    s,
+    n: applyFilters(s.f).filter(c => c.optIn).length,
+    soon: applyFilters({ ...s.f, diasDe: '0', diasAte: '7' }).filter(c => c.optIn).length,
+  })).sort((a, b) => b.n - a.n);
   return `<div class="stack">
     <div class="notice">Os públicos se atualizam sozinhos: quando um cliente compra, o ciclo dele é recalculado e ele sai (ou entra) dos segmentos.</div>
-    <div class="seg-grid">${allSegments().map(s => {
-      const n = applyFilters(s.f).filter(c => c.optIn).length;
-      return `<div class="card seg">
-        <div style="display:flex;justify-content:space-between;gap:8px"><h3>${esc(s.name)}</h3>${s.custom ? '<span class="badge blue">Salvo</span>' : ''}</div>
-        <div class="n">${n}</div>
-        <p class="sub">${esc(s.desc || 'Segmento salvo a partir dos filtros de Clientes.')}</p>
-        <div class="actions">
-          <button class="btn sm" data-action="seg-view" data-id="${s.id}">Ver clientes</button>
-          <button class="btn sm flame" data-action="seg-campaign" data-id="${s.id}">Criar campanha</button>
-          ${s.custom ? `<button class="link danger" data-action="seg-delete" data-id="${s.id}">Excluir</button>` : ''}
-        </div></div>`;
-    }).join('')}</div></div>`;
+    <div class="seg-grid">${[...BASE_SEGMENTS, ...state.customSegments].map(card).join('')}</div>
+    <div><h2 class="section-title">Por bairro</h2><p class="sub">Bairros de Ponta Grossa, do maior para o menor. Ideal para promoções e entregas por região.</p></div>
+    <div class="seg-grid">${bairros.map(({ s, n, soon }) => `<div class="card seg">
+      <h3>${esc(s.name)}</h3><div class="n">${n}</div>
+      <p class="sub">${plural(soon, 'cliente', 'clientes')} com gás acabando em até 7 dias</p>
+      <div class="actions"><button class="btn sm" data-action="seg-view" data-id="${s.id}">Ver clientes</button><button class="btn sm flame" data-action="seg-campaign" data-id="${s.id}">Criar campanha</button></div></div>`).join('')}</div>
+  </div>`;
 }
 
 /* =====================================================================
@@ -597,7 +623,15 @@ function viewCampaigns() {
    Vendas
    ===================================================================== */
 function viewSales() {
-  const list = sales.filter(s => state.salesCampaign === '' || String(s.campaignId ?? 'direto') === state.salesCampaign);
+  const SALE_SORT = {
+    date: s => +s.date, value: s => s.value, product: s => s.product,
+    name: s => norm(clients.find(c => c.id === s.clientId)?.name || ''),
+    bairro: s => norm(clients.find(c => c.id === s.clientId)?.bairro || ''),
+    origin: s => norm(campaigns.find(c => c.id === s.campaignId)?.name || 'pedido direto'),
+  };
+  const sm = state.salesSort.dir === 'asc' ? 1 : -1, sget = SALE_SORT[state.salesSort.key];
+  const list = sales.filter(s => state.salesCampaign === '' || String(s.campaignId ?? 'direto') === state.salesCampaign)
+    .sort((a, b) => sm * cmp(sget(a), sget(b)) || b.date - a.date);
   const pages = Math.max(1, Math.ceil(list.length / PAGE));
   state.salesPage = Math.min(state.salesPage, pages);
   const slice = list.slice((state.salesPage - 1) * PAGE, state.salesPage * PAGE);
@@ -616,7 +650,7 @@ function viewSales() {
       <label class="f" style="max-width:420px;margin-bottom:16px"><span>Filtrar por origem</span>
         <select data-sales-filter><option value="">Todas</option><option value="direto" ${state.salesCampaign === 'direto' ? 'selected' : ''}>Pedido direto (sem campanha)</option>
         ${campaigns.map(c => `<option value="${c.id}" ${state.salesCampaign === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
-      <div class="table-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Bairro</th><th>Produto</th><th class="num">Valor</th><th>Origem</th></tr></thead>
+      <div class="table-wrap"><table><thead><tr>${sortHead('Data', 'date', state.salesSort, 'sales-sort')}${sortHead('Cliente', 'name', state.salesSort, 'sales-sort')}${sortHead('Bairro', 'bairro', state.salesSort, 'sales-sort')}${sortHead('Produto', 'product', state.salesSort, 'sales-sort')}${sortHead('Valor', 'value', state.salesSort, 'sales-sort', 'num')}${sortHead('Origem', 'origin', state.salesSort, 'sales-sort')}</tr></thead>
         <tbody>${slice.map(s => {
           const c = clients.find(x => x.id === s.clientId); const camp = campaigns.find(x => x.id === s.campaignId);
           return `<tr><td>${fmtDate(s.date)}</td><td class="name">${esc(c?.name ?? '—')}<small>${c ? fmtPhone(c.phone) : ''}</small></td><td>${esc(c?.bairro ?? '')}</td><td>${PRODUCTS[s.product].short}</td><td class="num">${brl(s.value)}</td><td>${camp ? esc(camp.name) : '<span class="badge">Pedido direto</span>'}</td></tr>`;
@@ -624,19 +658,6 @@ function viewSales() {
       <div class="pager"><span>${list.length} vendas · página ${state.salesPage} de ${pages}</span>
         <div><button class="btn sm" data-action="sales-page" data-d="-1" ${state.salesPage <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" data-action="sales-page" data-d="1" ${state.salesPage >= pages ? 'disabled' : ''}>Próxima</button></div></div>
     </div></div>`;
-}
-
-/* =====================================================================
-   Erros de cadastro
-   ===================================================================== */
-function viewErrors() {
-  if (!errors.length) return '<div class="card"><div class="empty">Tudo certo. Nenhum cadastro com erro.</div></div>';
-  return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>Bairro</th><th>Problema</th><th>Telefone</th><th>Data da compra</th><th></th></tr></thead><tbody>
-    ${errors.map(e => `<tr><td class="name">${esc(e.name)}</td><td>${esc(e.bairro)}</td><td><span class="badge red">${esc(e.reason)}</span></td>
-      <td><input type="tel" data-err-phone="${e.id}" placeholder="(65) 99999-9999" value="${/\d{10,}/.test(e.phone.replace(/\D/g, '')) ? esc(e.phone) : ''}"></td>
-      <td><input type="date" data-err-date="${e.id}" value="${/^\d{4}-/.test(e.date) ? esc(e.date) : ''}"></td>
-      <td style="white-space:nowrap"><button class="btn sm primary" data-action="fix-error" data-id="${e.id}">Corrigir</button> <button class="link danger" data-action="drop-error" data-id="${e.id}">Descartar</button></td></tr>`).join('')}
-  </tbody></table></div><p class="err" id="err-msg"></p></div>`;
 }
 
 /* =====================================================================
@@ -659,7 +680,7 @@ function viewWhatsApp() {
     <div class="card">
       <h2>Conectar seu WhatsApp</h2><p class="sub">Conecte ou reconecte o número usado nas suas campanhas.</p>
       <label class="f" style="margin-top:16px"><span>Instância</span><select><option>WhatsApp Chapada Gás</option></select></label>
-      <div class="status-line ${w.connected ? '' : 'off'}"><i></i>${w.connected ? 'Conectado · +55 65 99***-**21' : w.qr ? 'Aguardando leitura do QR Code…' : 'Desconectado'}</div>
+      <div class="status-line ${w.connected ? '' : 'off'}"><i></i>${w.connected ? 'Conectado · +55 42 99***-**21' : w.qr ? 'Aguardando leitura do QR Code…' : 'Desconectado'}</div>
       ${w.connected ? `<p class="sub">Mensagens enviadas hoje: <b>${sentToday}</b> · intervalo aleatório de 15 a 30 s entre envios.</p>
         <div style="margin-top:16px"><button class="btn danger" data-action="wa-disconnect">Desconectar</button></div>`
       : w.qr ? `${qrSVG()}<p class="sub">No celular, abra o WhatsApp → Aparelhos conectados → Conectar um aparelho e escaneie o QR Code.</p>
@@ -679,7 +700,7 @@ function viewWhatsApp() {
    ===================================================================== */
 function render() {
   renderChrome();
-  const views = { overview: viewOverview, clients: viewClients, import: viewImport, segments: viewSegments, campaigns: viewCampaigns, sales: viewSales, errors: viewErrors, whatsapp: viewWhatsApp };
+  const views = { overview: viewOverview, clients: viewClients, import: viewImport, segments: viewSegments, campaigns: viewCampaigns, sales: viewSales, whatsapp: viewWhatsApp };
   $('#content').innerHTML = views[state.view]();
 }
 function go(view) { state.view = view; render(); window.scrollTo({ top: 0 }); }
@@ -738,7 +759,7 @@ function openDetail(id) {
 function openNewClient() {
   openModal('Novo cliente', `<form id="f-client" class="form-grid">
     <label class="f full"><span>Nome</span><input type="text" name="name" required></label>
-    <label class="f"><span>Telefone (com DDD)</span><input type="tel" name="phone" placeholder="(65) 99999-9999" required></label>
+    <label class="f"><span>Telefone (com DDD)</span><input type="tel" name="phone" placeholder="(42) 99999-9999" required></label>
     <label class="f"><span>Bairro</span><input type="text" name="bairro" list="bairros" required><datalist id="bairros">${BAIRROS.map(b => `<option value="${b}">`).join('')}</datalist></label>
     <label class="f"><span>Produto</span><select name="product">${Object.entries(PRODUCTS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('')}</select></label>
     <label class="f"><span>Valor pago (R$)</span><input type="number" name="value" step="0.01" value="132" required></label>
@@ -758,7 +779,7 @@ function openNewClient() {
 }
 
 /* ---- importar planilha ---- */
-const CSV_TEMPLATE = 'nome;telefone;bairro;data da ultima compra;valor;historico de compras\nMaria Souza;(65) 99123-4567;Centro;12/11/2026;132;12/09/2026|14/10/2026\nJoão Lima;65 99876-5432;Vila Nova;02/11/2026;132;\n';
+const CSV_TEMPLATE = 'nome;telefone;bairro;data da ultima compra;valor;historico de compras\nMaria Souza;(42) 99123-4567;Centro;12/11/2026;132;12/09/2026|14/10/2026\nJoão Lima;42 99876-5432;Oficinas;02/11/2026;132;\n';
 const importLog = [
   { file: 'clientes-novembro.csv', date: addDays(TODAY, -12), ok: 112, bad: 3 },
   { file: 'base-antiga-whatsapp.xlsx', date: addDays(TODAY, -30), ok: 148, bad: 5 },
@@ -767,16 +788,16 @@ const importLog = [
 function sampleCSV() {
   const f = n => fmtDate(addDays(TODAY, -n));
   const rows = [
-    ['Dona Cida', '65 99211-3345', 'Centro', f(27), '132', `${f(88)}|${f(58)}`],
-    ['Seu Valdir', '(65) 99870-1122', 'Vila Nova', f(29), '132', `${f(120)}|${f(90)}|${f(60)}`],
-    ['Padaria Pão Quente', '65 3321-4455', 'São Jorge', f(40), '455', `${f(115)}|${f(77)}`],
-    ['Joana Martins', '65 99654-0098', 'Bela Vista', f(12), '132', ''],
-    ['Cláudio Reis', '(65) 99312-7788', 'Alto da Serra', f(31), '137', `${f(63)}`],
-    ['Lúcia Ferraz', '65 98877-6655', 'Jardim das Flores', f(5), '132', `${f(36)}|${f(66)}|${f(97)}`],
-    ['Restaurante Sabor da Serra', '(65) 99100-2233', 'Centro', f(20), '198', `${f(62)}|${f(104)}`],
-    ['Marcos Paulo', '65 99445-8812', 'Santa Luzia', f(33), '132', `${f(64)}`],
-    ['Ivone Barros', '6599', 'Boa Esperança', f(10), '132', ''],
-    ['Tião do Gás', '(65) 99001-4455', 'Parque Industrial', '31/02/2026', '132', ''],
+    ['Dona Cida', '42 99211-3345', 'Centro', f(27), '132', `${f(88)}|${f(58)}`],
+    ['Seu Valdir', '(42) 99870-1122', 'Oficinas', f(29), '132', `${f(120)}|${f(90)}|${f(60)}`],
+    ['Padaria Pão Quente', '42 3321-4455', 'Nova Rússia', f(40), '455', `${f(115)}|${f(77)}`],
+    ['Joana Martins', '42 99654-0098', 'Órfãs', f(12), '132', ''],
+    ['Cláudio Reis', '(42) 99312-7788', 'Jardim Carvalho', f(31), '137', `${f(63)}`],
+    ['Lúcia Ferraz', '42 98877-6655', 'Boa Vista', f(5), '132', `${f(36)}|${f(66)}|${f(97)}`],
+    ['Restaurante Sabor Campeiro', '(42) 99100-2233', 'Centro', f(20), '198', `${f(62)}|${f(104)}`],
+    ['Marcos Paulo', '42 99445-8812', 'Ronda', f(33), '132', `${f(64)}`],
+    ['Ivone Barros', '6599', 'Contorno', f(10), '132', ''],
+    ['Tião do Gás', '(42) 99001-4455', 'Neves', '31/02/2026', '132', ''],
   ];
   return 'nome;telefone;bairro;data da ultima compra;valor;historico de compras\n' + rows.map(r => r.join(';')).join('\n');
 }
@@ -822,7 +843,6 @@ function commitRows(p) {
   let ok = 0, bad = 0;
   p.rows.forEach(r => {
     if (r.reason) {
-      errors.push({ id: nextErrorId++, name: r.name || '(sem nome)', phone: r.phoneRaw, bairro: r.bairro || '—', date: r.last ? toISO(r.last) : r.dateRaw, reason: r.reason });
       bad++;
     } else {
       clients.unshift(makeClient({ name: r.name, phone: r.phone, bairro: r.bairro || 'Sem bairro', product: 'P13', history: [...r.hist, r.last], value: r.value }));
@@ -845,7 +865,7 @@ function previewHTML(p) {
         <td>${r.reason ? `<span class="badge red">${esc(r.reason)}</span>` : '<span class="badge green">Pronto</span>'}</td></tr>`).join('')}
     </tbody></table></div>
     ${p.rows.length > 10 ? `<p class="sub" style="margin-top:8px">Mostrando 10 de ${p.rows.length} linhas.</p>` : ''}
-    <p class="sub" style="margin-top:10px">Linhas com erro vão para <b>Erros de Cadastro</b>, onde dá para corrigir sem refazer a planilha.</p>
+    <p class="sub" style="margin-top:10px">Linhas com erro <b>não são importadas</b>. Corrija na planilha e envie de novo.</p>
     <div class="m-foot"><button class="btn" data-action="cancel-import">Cancelar</button><button class="btn primary" data-action="confirm-import" ${okN ? '' : 'disabled'}>Importar ${plural(okN, 'cliente', 'clientes')}</button></div>
   </div>`;
 }
@@ -876,7 +896,7 @@ function viewImport() {
       <div class="card"><h2>Colunas da planilha</h2><p class="sub">Os nomes podem variar um pouco (ex.: “celular”, “whatsapp”).</p>
         <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Coluna</th><th>Obrigatória</th><th>Exemplo</th></tr></thead><tbody>
           <tr><td><b>nome</b></td><td><span class="badge green">Sim</span></td><td>Maria Souza</td></tr>
-          <tr><td><b>telefone</b></td><td><span class="badge green">Sim</span></td><td>(65) 99123-4567</td></tr>
+          <tr><td><b>telefone</b></td><td><span class="badge green">Sim</span></td><td>(42) 99123-4567</td></tr>
           <tr><td><b>bairro</b></td><td><span class="badge">Recomendado</span></td><td>Centro</td></tr>
           <tr><td><b>data da ultima compra</b></td><td><span class="badge green">Sim</span></td><td>12/11/2026</td></tr>
           <tr><td><b>valor</b></td><td><span class="badge">Recomendado</span></td><td>132,00</td></tr>
@@ -928,7 +948,7 @@ function audiences() {
   if (state.sel.size) list.push({ key: 'sel', label: `Clientes selecionados (${state.sel.size})`, ids: [...state.sel] });
   const due = clients.filter(c => mesaInfo(c)?.due).map(c => c.id);
   if (due.length) list.push({ key: 'recontato', label: `Leads sem resposta prontos para recontato (${due.length})`, ids: due });
-  allSegments().forEach(s => list.push({ key: s.id, label: s.name, ids: applyFilters(s.f).map(c => c.id) }));
+  allSegments().forEach(s => list.push({ key: s.id, label: s.label || s.name, ids: applyFilters(s.f).map(c => c.id) }));
   list.push({ key: 'all', label: 'Toda a base', ids: clients.map(c => c.id) });
   return list.map(a => ({ ...a, ids: a.ids.filter(id => clients.find(c => c.id === id)?.optIn) }));
 }
@@ -1005,25 +1025,31 @@ const actions = {
   detail: el => openDetail(+el.dataset.id),
   'toggle-row': (el, e) => { e.stopPropagation(); el.checked ? state.sel.add(+el.dataset.id) : state.sel.delete(+el.dataset.id); refreshResults(); },
   'toggle-page': el => {
-    const list = applyFilters(state.filters).slice((state.page - 1) * PAGE, state.page * PAGE);
+    const list = applyFilters(state.filters, state.sort).slice((state.page - 1) * PAGE, state.page * PAGE);
     list.forEach(c => (el.checked ? state.sel.add(c.id) : state.sel.delete(c.id))); refreshResults();
   },
   'select-all': () => { applyFilters(state.filters).forEach(c => state.sel.add(c.id)); refreshResults(); },
   clear: () => { state.filters = defaultFilters(); state.sel.clear(); state.page = 1; render(); },
+  sort: el => { toggleSort(state.sort, el.dataset.k); state.page = 1; refreshResults(); },
+  'sales-sort': el => { toggleSort(state.salesSort, el.dataset.k); state.salesPage = 1; render(); },
+  prazo: el => {
+    const same = state.filters.diasDe === el.dataset.de && state.filters.diasAte === el.dataset.ate;
+    state.filters.diasDe = same ? '' : el.dataset.de; state.filters.diasAte = same ? '' : el.dataset.ate; state.page = 1; render();
+  },
   page: el => { state.page += +el.dataset.d; refreshResults(); },
   'sales-page': el => { state.salesPage += +el.dataset.d; render(); },
   'new-client': openNewClient,
   import: () => go('import'),
   'pick-sample': () => handleFile(new File([sampleCSV()], 'exemplo-clientes.csv', { type: 'text/csv' })),
   'cancel-import': () => { state.pending = null; render(); },
-  'confirm-import': () => { const r = commitRows(state.pending); state.pending = null; render(); toast(`${r.ok} clientes importados${r.bad ? ` · ${r.bad} com erro (veja em Erros de Cadastro)` : ''}`); },
+  'confirm-import': () => { const r = commitRows(state.pending); state.pending = null; render(); toast(`${r.ok} clientes importados${r.bad ? ` · ${r.bad} ignorados por erro` : ''}`); },
   template: () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' }));
     a.download = 'modelo-clientes-chapada-gas.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
   'save-segment': () => {
-    openModal('Salvar segmento', `<label class="f"><span>Nome do segmento</span><input type="text" id="seg-name" placeholder="Ex.: Vila Nova com gás acabando"></label>
+    openModal('Salvar segmento', `<label class="f"><span>Nome do segmento</span><input type="text" id="seg-name" placeholder="Ex.: Oficinas com gás acabando"></label>
       <p class="sub" style="margin-top:10px">${applyFilters(state.filters).length} clientes nos filtros atuais. O segmento se atualiza sozinho.</p>
       <div class="m-foot"><button class="btn" data-action="close">Cancelar</button><button class="btn primary" data-action="do-save-segment">Salvar</button></div>`);
     setTimeout(() => $('#seg-name')?.focus(), 50);
@@ -1070,16 +1096,6 @@ const actions = {
   },
   'mark-contacted': el => { clients.find(c => c.id === +el.dataset.id).contacted = true; closeModal(); render(); toast('Marcado como contatado'); },
   'send-now': el => { const c = clients.find(x => x.id === +el.dataset.id); closeModal(); toast(`Lembrete enviado para ${c.name.split(' ')[0]} (simulação)`); },
-  'fix-error': el => {
-    const id = +el.dataset.id, e = errors.find(x => x.id === id);
-    const phone = normalizePhone($(`[data-err-phone="${id}"]`).value), date = parseDate($(`[data-err-date="${id}"]`).value);
-    if (!phone) return ($('#err-msg').textContent = 'Informe um telefone válido com DDD.');
-    if (!date) return ($('#err-msg').textContent = 'Informe a data da compra.');
-    if (clients.some(c => c.phone === phone)) return ($('#err-msg').textContent = 'Esse telefone já está cadastrado.');
-    clients.unshift(makeClient({ name: e.name, phone, bairro: e.bairro, product: 'P13', history: [date], value: PRODUCTS.P13.price }));
-    errors.splice(errors.indexOf(e), 1); render(); toast('Cadastro corrigido e adicionado à base');
-  },
-  'drop-error': el => { errors.splice(errors.findIndex(e => e.id === +el.dataset.id), 1); render(); },
   'wa-connect': () => { state.wa.qr = true; render(); },
   'wa-cancel': () => { state.wa.qr = false; render(); },
   'wa-confirm': () => { state.wa = { connected: true, qr: false }; render(); toast('WhatsApp conectado'); },
@@ -1096,7 +1112,10 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.matches('input[type=checkbox][data-action]')) { actions[el.dataset.action](el, e); return; }
-  if (el.matches('[data-filter]')) { state.filters[el.dataset.filter] = el.value; state.page = 1; refreshResults(); }
+  if (el.matches('[data-filter]')) {
+    state.filters[el.dataset.filter] = el.value; state.page = 1;
+    ['diasDe', 'diasAte'].includes(el.dataset.filter) ? render() : refreshResults();
+  }
   if (el.matches('[data-sales-filter]')) { state.salesCampaign = el.value; state.salesPage = 1; render(); }
   if (el.matches('[data-rc]') && el.dataset.rc !== 'msg') {
     const k = el.dataset.rc;
