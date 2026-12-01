@@ -1,0 +1,27 @@
+# Chapada Gás — CRM demonstrativo
+
+Protótipo visual com dados fictícios, sem banco de dados ou integrações. As alterações (vendas, clientes, campanhas) valem só até recarregar a página.
+
+## Rodar localmente
+
+```bash
+python3 -m http.server 8123
+```
+
+Abra http://localhost:8123 (ou abra o `index.html` direto no navegador).
+
+## O que o produto demonstra
+
+- **Base de clientes** com nome, telefone, bairro, data da última compra e valor pago.
+- **Ciclo de consumo por cliente**: média dos intervalos entre as compras registradas. Com 1 compra usa uma estimativa do produto (P13 = 30 dias); da 2ª em diante usa a média real e recalcula a cada venda.
+- **Lembrete automático**: avisa X dias antes do gás acabar (configurável), com mensagem personalizada por `{nome}`, `{bairro}`, `{dias}` etc.
+- **Dinheiro na mesa**: leads que receberam mensagem, pararam de responder e não compraram. Aparecem em "Retornos de hoje" e num bloco próprio com o valor parado, com botão para recontatar.
+- **Recontato automático**: após X dias sem resposta, reenvia até o máximo de mensagens definido; quem compra sai da lista, quem esgota as tentativas fica marcado.
+- **Campanhas manuais** (promoção, sorteio, aviso) para segmentos ou clientes selecionados, com intervalo aleatório entre envios.
+- **Vendas** vinculadas à campanha de origem.
+- **Importação de planilha CSV** (com modelo para baixar, aceita histórico de compras antigas).
+- **Erros de cadastro** (telefone/data inválidos) com correção na própria tela.
+
+## Publicar no GitHub Pages
+
+Envie `index.html`, `style.css` e `app.js` para a raiz do repositório e ative Pages (branch `main`, pasta `/`).

@@ -1,0 +1,1150 @@
+'use strict';
+/* Chapada Gás — protótipo demonstrativo. Dados fictícios, sem backend. */
+
+/* =====================================================================
+   Utilitários
+   ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const DAY = 86400000;
+const startOfDay = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const TODAY = startOfDay(new Date());
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return startOfDay(x); };
+const diffDays = (a, b) => Math.round((startOfDay(a) - startOfDay(b)) / DAY);
+const fmtDate = d => d.toLocaleDateString('pt-BR');
+const fmtShort = d => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+const brl = n => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const toISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fromISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function normalizePhone(s) {
+  let d = String(s).replace(/\D/g, '');
+  if (d.length === 10 || d.length === 11) d = '55' + d;
+  if (!/^55\d{10,11}$/.test(d)) return null;
+  return d;
+}
+const fmtPhone = d => `+${d.slice(0, 2)} ${d.slice(2, 4)} ${d.slice(4, d.length - 4)}-${d.slice(-4)}`;
+
+function parseDate(s) {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  let y, mo, da;
+  if (m) [da, mo, y] = [+m[1], +m[2], +m[3]];
+  else if ((m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/))) [y, mo, da] = [+m[1], +m[2], +m[3]];
+  else return null;
+  const d = new Date(y, mo - 1, da);
+  // rejeita datas inexistentes (ex.: 31/02) e datas no futuro
+  if (isNaN(d) || d.getMonth() !== mo - 1 || d.getDate() !== da || d > addDays(TODAY, 0)) return null;
+  return startOfDay(d);
+}
+
+/* =====================================================================
+   Dados fictícios
+   ===================================================================== */
+const PRODUCTS = {
+  P13: { label: 'Botijão P13 (13 kg)', short: 'P13', price: 132, cycle: 30 },
+  P20: { label: 'Botijão P20 (20 kg)', short: 'P20', price: 198, cycle: 45 },
+  P45: { label: 'Botijão P45 (45 kg)', short: 'P45', price: 455, cycle: 75 },
+};
+const BAIRROS = ['Centro', 'Jardim Primavera', 'Vila Nova', 'São Jorge', 'Bela Vista', 'Alto da Serra', 'Jardim das Flores', 'Santa Luzia', 'Boa Esperança', 'Parque Industrial'];
+const FIRST = ['Maria', 'José', 'Ana', 'João', 'Antônio', 'Francisca', 'Carlos', 'Paulo', 'Lucas', 'Marcos', 'Juliana', 'Fernanda', 'Rafael', 'Camila', 'Pedro', 'Luciana', 'Gabriel', 'Patrícia', 'Roberto', 'Sandra', 'Eduardo', 'Aline', 'Fábio', 'Renata', 'Sérgio', 'Cláudia', 'Diego', 'Vanessa', 'Wellington', 'Simone'];
+const LAST = ['Silva', 'Santos', 'Oliveira', 'Souza', 'Pereira', 'Lima', 'Costa', 'Ferreira', 'Rodrigues', 'Almeida', 'Nascimento', 'Carvalho', 'Gomes', 'Martins', 'Araújo', 'Ribeiro', 'Barbosa', 'Rocha', 'Dias', 'Moreira'];
+
+/* Ciclo de consumo: média dos intervalos entre compras. Com 1 compra só, usa estimativa do produto. */
+function cycleInfo(c) {
+  const h = c.history;
+  if (h.length >= 2) {
+    let sum = 0;
+    for (let i = 1; i < h.length; i++) sum += diffDays(h[i], h[i - 1]);
+    return { days: Math.max(7, Math.round(sum / (h.length - 1))), est: false, n: h.length };
+  }
+  return { days: PRODUCTS[c.product].cycle, est: true, n: h.length };
+}
+const lastBuy = c => c.history[c.history.length - 1];
+const nextBuy = c => addDays(lastBuy(c), cycleInfo(c).days);
+const daysLeft = c => diffDays(nextBuy(c), TODAY);
+const sinceLast = c => diffDays(TODAY, lastBuy(c));
+const isInactive = c => sinceLast(c) > 60;
+
+/* "Dinheiro na mesa": recebeu mensagem, não comprou depois e está em silêncio. */
+function mesaInfo(c) {
+  const k = c.contact;
+  if (!k || k.closed || !c.optIn || lastBuy(c) >= k.date) return null;
+  const silent = diffDays(TODAY, addDays(k.date, k.replied ? 1 : 0));
+  if (silent < 1) return null;
+  const rc = state.recontact;
+  return { silent, replied: k.replied, tries: k.tries, exhausted: k.tries >= rc.maxTries, due: silent >= rc.afterDays && k.tries < rc.maxTries };
+}
+
+let nextClientId = 1;
+function makeClient({ name, phone, bairro, product, history, value, orders, optIn = true }) {
+  history = history.slice().sort((a, b) => a - b);
+  return { id: nextClientId++, name, phone, bairro, product, history, value, orders: orders ?? history.length, optIn, contacted: false, contact: null };
+}
+
+function genClients(n) {
+  const r = mulberry32(11);
+  const out = [];
+  const pick = a => a[Math.floor(r() * a.length)];
+  for (let i = 0; i < n; i++) {
+    const name = `${pick(FIRST)} ${pick(LAST)}`;
+    const x = r();
+    const product = x < 0.8 ? 'P13' : x < 0.93 ? 'P20' : 'P45';
+    const trueCycle = PRODUCTS[product].cycle * (0.72 + r() * 0.65);
+    const k = 1 + Math.floor(Math.pow(r(), 1.4) * 8);
+    const z = r();
+    const offset = z < 0.06 ? 61 + Math.floor(r() * 90)                        // inativos
+      : z < 0.095 ? Math.floor(trueCycle * (1.05 + r() * 0.4))                // passaram da data
+      : Math.floor(r() * trueCycle * 1.02);                                    // dentro do ciclo
+    const dates = [addDays(TODAY, -offset)];
+    for (let j = 1; j < k; j++) dates.unshift(addDays(dates[0], -Math.round(trueCycle * (0.82 + r() * 0.36))));
+    const bw = Math.floor(Math.pow(r(), 1.7) * BAIRROS.length);
+    const phone = '5565' + '9' + String(10000000 + Math.floor(r() * 89999999));
+    out.push(makeClient({
+      name, phone, bairro: BAIRROS[bw], product, history: dates,
+      value: Math.round(PRODUCTS[product].price + (r() < 0.25 ? 5 : 0) - (r() < 0.2 ? 7 : 0)),
+      orders: k + Math.floor(r() * 9),
+      optIn: r() > 0.04,
+    }));
+  }
+  return out;
+}
+
+const clients = genClients(340);
+
+/* Leads que receberam mensagem, não compraram e pararam de responder. */
+(function seedContacts() {
+  const r = mulberry32(77);
+  clients.forEach(c => {
+    const d = daysLeft(c);
+    if (!c.optIn || isInactive(c) || d > 3 || d < -15 || r() > 0.6) return;
+    const a = addDays(lastBuy(c), 1), b = addDays(nextBuy(c), -3);
+    const date = a > b ? a : b;
+    const age = diffDays(TODAY, date);
+    if (age < 1) return;
+    const tries = age > 10 ? (r() < 0.5 ? 3 : 2) : age > 6 && r() < 0.5 ? 2 : 1;
+    c.contact = { date, kind: 'Lembrete automático', replied: r() < 0.4, tries, closed: false };
+  });
+})();
+
+/* Vendas: cada compra dos últimos 30 dias vira uma venda registrada. */
+let nextSaleId = 1;
+const sales = [];
+(function seedSales() {
+  const r = mulberry32(5);
+  clients.forEach(c => {
+    c.history.forEach(d => {
+      if (diffDays(TODAY, d) <= 30) {
+        const x = r();
+        const campaignId = x < 0.24 ? 1 : x < 0.36 ? 2 : x < 0.39 ? 3 : x < 0.40 ? 4 : null;
+        sales.push({ id: nextSaleId++, clientId: c.id, date: d, product: c.product, value: c.value, campaignId });
+      }
+    });
+  });
+  sales.sort((a, b) => b.date - a.date);
+})();
+
+const AUTO_MSG = 'Olá, {nome}! 👋 Aqui é da *Chapada Gás*.\nPelas nossas contas, seu gás deve acabar em cerca de {dias} dias. Quer que a gente leve um botijão hoje? 🔥\nÉ só responder *SIM* que já saímos para a entrega no {bairro}.';
+
+const campaigns = [
+  { id: 1, type: 'auto', name: 'Lembrete automático de recompra', status: 'Ativa', interval: [15, 30], created: addDays(TODAY, -60), dest: 212, enviados: 212, entregues: 205, lidos: 171, respondidos: 64 },
+  { id: 2, type: 'promo', name: 'Promoção de Dezembro · Botijão P13 a R$ 125', status: 'Concluída', interval: [15, 30], created: addDays(TODAY, -6), dest: 187, enviados: 187, entregues: 179, lidos: 146, respondidos: 52, msg: 'Olá, {nome}! Promoção da *Chapada Gás*: botijão P13 por *R$ 125* só até domingo. Responda *QUERO* e entregamos no {bairro}! 🔥' },
+  { id: 3, type: 'sorteio', name: 'Sorteio de Natal · 1 ano de gás grátis', status: 'Processando', interval: [15, 30], created: addDays(TODAY, -1), dest: 140, enviados: 58, entregues: 55, lidos: 41, respondidos: 17, msg: 'Oi, {nome}! 🎄 A *Chapada Gás* está sorteando *1 ano de gás grátis*. Para participar, responda *EU QUERO*.' },
+  { id: 4, type: 'reativacao', name: 'Reativação · Clientes sem comprar há +60 dias', status: 'Pausada', interval: [30, 60], created: addDays(TODAY, -3), dest: 31, enviados: 12, entregues: 12, lidos: 8, respondidos: 2, msg: 'Oi, {nome}, sentimos sua falta! Faz tempo que não nos falamos. Que tal um botijão com *desconto na próxima entrega*? 😊' },
+];
+campaigns.forEach(c => {
+  const r = mulberry32(c.id * 31);
+  const pool = clients.map(x => x.id);
+  c.recipients = Array.from({ length: Math.min(c.dest, 40) }, () => pool[Math.floor(r() * pool.length)]);
+});
+let nextCampaignId = 5;
+
+const errors = [
+  { id: 1, name: 'Dona Lourdes', phone: '65 9912', bairro: 'Centro', date: toISO(addDays(TODAY, -12)), reason: 'Telefone incompleto' },
+  { id: 2, name: 'Mercadinho do Zé', phone: '(65) 3321-0987', bairro: 'Vila Nova', date: '31/02/2026', reason: 'Data da compra inválida' },
+  { id: 3, name: 'Sr. Raimundo', phone: '6599', bairro: 'São Jorge', date: toISO(addDays(TODAY, -25)), reason: 'Telefone incompleto' },
+  { id: 4, name: 'Adriana Mota', phone: 'sem telefone', bairro: 'Bela Vista', date: toISO(addDays(TODAY, -8)), reason: 'Telefone ausente' },
+];
+let nextErrorId = 5;
+
+/* =====================================================================
+   Estado
+   ===================================================================== */
+const defaultFilters = () => ({ q: '', bairro: '', produto: '', situacao: '', de: '', ate: '', ordem: 'recente' });
+const state = {
+  view: 'overview',
+  page: 1,
+  salesPage: 1,
+  salesCampaign: '',
+  sel: new Set(),
+  filters: defaultFilters(),
+  customSegments: [],
+  auto: { enabled: true, days: 3, hour: '09:00', msg: AUTO_MSG },
+  wa: { connected: true, qr: false },
+  pending: null,
+  recontact: { enabled: true, afterDays: 2, maxTries: 3, hour: '10:00', msg: 'Oi, {nome}! Passando para saber se você ainda precisa de gás por aí 😊\nPosso levar um botijão hoje no {bairro}? É só responder *SIM*.' },
+};
+const PAGE = 15;
+
+const BASE_SEGMENTS = [
+  { id: 'janela', name: 'Gás acabando', desc: 'Vão ficar sem gás em até 3 dias. É a hora de lembrar.', f: { situacao: 'janela' } },
+  { id: 'mesa', name: 'Dinheiro na mesa', desc: 'Receberam mensagem, sumiram e ainda não compraram.', f: { situacao: 'mesa' } },
+  { id: 'semana', name: 'Acaba esta semana', desc: 'Previsão de recompra nos próximos 7 dias.', f: { situacao: 'semana' } },
+  { id: 'atrasado', name: 'Passaram da data', desc: 'Já deveriam ter comprado e ainda não recompraram.', f: { situacao: 'atrasado' } },
+  { id: 'inativo', name: 'Inativos (+60 dias)', desc: 'Sem comprar há mais de 60 dias. Bons para reativação.', f: { situacao: 'inativo' } },
+  { id: 'fieis', name: 'Clientes fiéis', desc: '5 ou mais compras com ciclo calculado.', f: { minCompras: 5 } },
+  { id: 'comercial', name: 'Comércios e botijão P45', desc: 'Compradores do botijão industrial de 45 kg.', f: { produto: 'P45' } },
+];
+const allSegments = () => [...BASE_SEGMENTS, ...state.customSegments];
+
+/* =====================================================================
+   Filtros
+   ===================================================================== */
+function matchSituacao(c, s) {
+  const d = daysLeft(c);
+  switch (s) {
+    case 'janela': return d >= 0 && d <= 3;
+    case 'semana': return d >= 0 && d <= 7;
+    case 'atrasado': return d < 0 && !isInactive(c);
+    case 'inativo': return isInactive(c);
+    case 'emdia': return d > 7;
+    case 'auto': return d === state.auto.days && c.optIn;
+    case 'followup': return d < 0 && d >= -10 && !isInactive(c) && !c.contacted && !mesaInfo(c);
+    case 'mesa': return !!mesaInfo(c);
+    case 'recontato': return !!mesaInfo(c)?.due;
+    default: return true;
+  }
+}
+function applyFilters(f) {
+  const q = norm(f.q || '');
+  let list = clients.filter(c => {
+    if (q && !norm(c.name).includes(q) && !c.phone.includes(q.replace(/\D/g, '') || '§')) return false;
+    if (f.bairro && c.bairro !== f.bairro) return false;
+    if (f.produto && c.product !== f.produto) return false;
+    if (f.situacao && !matchSituacao(c, f.situacao)) return false;
+    if (f.minCompras && (c.history.length < f.minCompras)) return false;
+    if (f.de && lastBuy(c) < fromISO(f.de)) return false;
+    if (f.ate && lastBuy(c) > fromISO(f.ate)) return false;
+    return true;
+  });
+  const sorters = {
+    recente: (a, b) => lastBuy(b) - lastBuy(a),
+    antiga: (a, b) => lastBuy(a) - lastBuy(b),
+    proxima: (a, b) => nextBuy(a) - nextBuy(b),
+    valor: (a, b) => b.value - a.value,
+    nome: (a, b) => a.name.localeCompare(b.name, 'pt-BR'),
+  };
+  return list.sort(sorters[f.ordem || 'recente']);
+}
+
+/* =====================================================================
+   Componentes
+   ===================================================================== */
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  filter: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+  clip: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4M12 16h4M8 11h.01M8 16h.01"/>',
+  sync: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+};
+const icon = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+
+const VIEWS = {
+  overview: { label: 'Visão Geral', icon: 'grid', title: 'Visão Geral', sub: 'Sua base, seus clientes e o próximo botijão de cada um em um só lugar.' },
+  clients: { label: 'Clientes', icon: 'users', title: 'Clientes', sub: 'Todos os clientes com histórico de compras e previsão de quando o gás vai acabar.' },
+  import: { label: 'Importar planilha', icon: 'upload', title: 'Importar planilha', sub: 'Traga sua base de clientes de uma planilha e comece a calcular o ciclo de cada um.' },
+  segments: { label: 'Segmentações', icon: 'filter', title: 'Segmentações', sub: 'Públicos prontos e salvos para disparar no momento certo.' },
+  campaigns: { label: 'Campanhas', icon: 'send', title: 'Campanhas', sub: 'Lembretes automáticos, promoções e sorteios enviados pelo WhatsApp.' },
+  sales: { label: 'Vendas', icon: 'bag', title: 'Vendas', sub: 'Registre as compras. Cada venda recalcula o ciclo de consumo do cliente.' },
+  errors: { label: 'Erros de Cadastro', icon: 'clip', title: 'Erros de Cadastro', sub: 'Cadastros que não puderam entrar na base. Corrija para receberem mensagens.' },
+  whatsapp: { label: 'Conexão WhatsApp', icon: 'sync', title: 'Conexão WhatsApp', sub: 'O número que dispara as mensagens para os seus clientes.' },
+};
+
+function renderChrome() {
+  $('#nav').innerHTML = Object.entries(VIEWS).map(([k, v]) =>
+    `<button data-action="nav" data-view="${k}" class="${state.view === k ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span>${k === 'errors' && errors.length ? `<em class="count" style="font-style:normal">${errors.length}</em>` : ''}</button>`).join('');
+  const v = VIEWS[state.view];
+  $('#title').textContent = v.title;
+  $('#subtitle').textContent = v.sub;
+  $('#refresh').innerHTML = `${icon('sync')} Atualizar`;
+  document.querySelector('.logout').innerHTML = `${icon('out')} Sair`;
+  const wa = $('#wa-pill');
+  wa.className = 'wa-pill' + (state.wa.connected ? '' : ' off');
+  wa.innerHTML = `<i></i> WhatsApp ${state.wa.connected ? 'conectado' : 'desconectado'}`;
+}
+
+function chip(c) {
+  const d = daysLeft(c);
+  if (isInactive(c)) return `<span class="chip inativo">Sem comprar há ${sinceLast(c)} dias</span>`;
+  if (d < 0) return `<span class="chip late">Atrasado ${plural(-d, 'dia', 'dias')}</span>`;
+  if (d === 0) return '<span class="chip soon">Acaba hoje</span>';
+  if (d <= 3) return `<span class="chip soon">Faltam ${plural(d, 'dia', 'dias')}</span>`;
+  return `<span class="chip ok">Faltam ${d} dias</span>`;
+}
+function cycleText(c) {
+  const ci = cycleInfo(c);
+  return ci.est ? `${ci.days} dias <small>estimado · 1 compra</small>` : `${ci.days} dias <small>média de ${ci.n} compras</small>`;
+}
+const fmtWA = t => esc(t).replace(/\*(.+?)\*/g, '<b>$1</b>');
+function fillMsg(msg, c) {
+  const d = c ? Math.max(0, daysLeft(c)) : 3;
+  return msg
+    .replace(/\{nome\}/g, c ? c.name.split(' ')[0] : 'Maria')
+    .replace(/\{bairro\}/g, c ? c.bairro : 'Centro')
+    .replace(/\{ultima_compra\}/g, c ? fmtDate(lastBuy(c)) : fmtDate(addDays(TODAY, -27)))
+    .replace(/\{valor\}/g, c ? brl(c.value) : brl(132))
+    .replace(/\{dias\}/g, String(d));
+}
+const bars = (rows, max, extra = '') => rows.map(r => `
+  <${r.action ? 'button' : 'div'} class="row" ${r.action ? `data-action="${r.action}" data-v="${esc(r.key)}"` : ''}>
+    <span>${esc(r.label)}</span>
+    <div class="track ${extra}"><i style="width:${pct(r.n, max)}%"></i></div>
+    <b>${r.n}</b>
+  </${r.action ? 'button' : 'div'}>`).join('');
+
+/* =====================================================================
+   Visão geral
+   ===================================================================== */
+function viewOverview() {
+  const follow = clients.filter(c => matchSituacao(c, 'followup'));
+  const auto = state.auto.enabled ? clients.filter(c => matchSituacao(c, 'auto')) : [];
+  const recent = clients.filter(c => sinceLast(c) <= 30).length;
+  const optIn = clients.filter(c => c.optIn).length;
+  const env = campaigns.reduce((s, c) => s + c.enviados, 0);
+  const resp = campaigns.reduce((s, c) => s + c.respondidos, 0);
+
+  const mesa = clients.map(c => ({ c, m: mesaInfo(c) })).filter(x => x.m);
+  const sum = l => l.reduce((s, x) => s + x.c.value, 0);
+  const hot = mesa.filter(x => x.m.replied), cold = mesa.filter(x => !x.m.replied), dueL = mesa.filter(x => x.m.due), spent = mesa.filter(x => x.m.exhausted);
+  const top = mesa.slice().sort((a, b) => (b.m.replied - a.m.replied) || b.c.value - a.c.value || b.m.silent - a.m.silent).slice(0, 5);
+
+  const days = Array.from({ length: 14 }, (_, i) => ({ i, n: clients.filter(c => daysLeft(c) === i).length }));
+  const maxDay = Math.max(...days.map(d => d.n), 1);
+
+  const byBairro = BAIRROS.map(b => ({ label: b, key: b, n: clients.filter(c => c.bairro === b).length, action: 'filter-bairro' })).sort((a, b) => b.n - a.n).slice(0, 7);
+  const byProd = Object.entries(PRODUCTS).map(([k, p]) => ({ label: p.label, n: clients.filter(c => c.product === k).length }));
+  const calc = clients.filter(c => !cycleInfo(c).est).length;
+  const avg = Math.round(clients.filter(c => !cycleInfo(c).est).reduce((s, c) => s + cycleInfo(c).days, 0) / Math.max(calc, 1));
+
+  return `<div class="stack">
+    <div class="card">
+      <h2>Retornos de hoje</h2>
+      <p class="sub">Inclui clientes que passaram da data prevista · ${state.auto.enabled ? `aviso automático às ${state.auto.hour}` : 'aviso automático desligado'}</p>
+      <div class="today">
+        <div class="today-box"><strong>${follow.length}</strong><p>clientes para chamar hoje</p><small class="sub">Passaram da data prevista de recompra e ainda não compraram.</small><br><button class="link" data-action="go-filter" data-v="followup">Ver clientes</button></div>
+        <div class="today-box hot"><strong>${auto.length}</strong><p>clientes serão avisados automaticamente</p><small class="sub">Faltam ${plural(state.auto.days, 'dia', 'dias')} para acabar o gás deles.</small><br><button class="link" data-action="go-filter" data-v="auto">Ver clientes</button></div>
+        <div class="today-box warm"><strong>${dueL.length}</strong><p>leads sem resposta para recontatar</p><small class="sub">${state.recontact.enabled ? `Recontato automático às ${state.recontact.hour}` : 'Recontato automático desligado'} · ${brl(sum(dueL))} em jogo.</small><br><button class="link" data-action="go-filter" data-v="recontato">Ver leads</button></div>
+      </div>
+    </div>
+
+    <div class="card money-card">
+      <div class="card-head"><div><h2>Dinheiro que ficou na mesa</h2><p class="sub">Clientes que receberam mensagem, pararam de responder e ainda não compraram.</p></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-action="mesa-view">Ver todos</button><button class="btn flame" data-action="recontact-all" ${dueL.length ? '' : 'disabled'}>Recontatar agora (${dueL.length})</button></div></div>
+      <div class="money-grid">
+        <div class="money-total"><span>Potencial de venda parado</span><strong>${brl(sum(mesa))}</strong><small>${plural(mesa.length, 'lead', 'leads')} · pelo último valor pago de cada um</small></div>
+        <div class="money-split">
+          <div><b>${hot.length}</b>responderam e sumiram<small>${brl(sum(hot))} · mais quentes</small></div>
+          <div><b>${cold.length}</b>nunca responderam<small>${brl(sum(cold))}</small></div>
+          <div><b>${spent.length}</b>sem tentativas restantes<small>vale ligar ou descartar</small></div>
+        </div>
+      </div>
+      ${top.length ? `<div class="table-wrap"><table><thead><tr><th>Lead</th><th>Bairro</th><th>Situação</th><th>Último contato</th><th>Mensagens</th><th class="num">Potencial</th></tr></thead><tbody>
+        ${top.map(({ c, m }) => `<tr class="clickable" data-action="detail" data-id="${c.id}"><td class="name">${esc(c.name)}</td><td>${esc(c.bairro)}</td>
+          <td><span class="badge ${m.replied ? 'amber' : ''}">${m.replied ? 'Parou de responder' : 'Nunca respondeu'} · ${m.silent}d</span></td><td>${fmtDate(c.contact.date)}</td>
+          <td>${m.tries}${m.exhausted ? ' <span class="badge red">esgotou</span>' : m.due ? ' <span class="badge green">pode recontatar</span>' : ''}</td><td class="num">${brl(c.value)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">Nenhum lead parado. Tudo respondido ou comprado. 🎉</div>'}
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><span>Clientes na base</span><strong>${clients.length}</strong></div>
+      <div class="kpi"><span>Compraram nos últimos 30 dias</span><strong>${recent}</strong><small>${pct(recent, clients.length)}% da base</small></div>
+      <div class="kpi"><span>Podem receber campanhas</span><strong>${optIn}</strong></div>
+      <div class="kpi"><span>Taxa de resposta</span><strong>${pct(resp, env)}%</strong></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h2>Quando o gás vai acabar</h2><p class="sub">Previsão de recompra nos próximos 14 dias, calculada pelo ciclo de cada cliente. Ajuda a planejar estoque e entregas.</p></div></div>
+      <div class="forecast">${days.map(d => `
+        <div class="col ${d.i <= state.auto.days ? 'hot' : ''} ${d.i === 0 ? 'today' : ''}" title="${plural(d.n, 'cliente', 'clientes')}">
+          <b>${d.n}</b><div class="bar" style="height:${Math.max(2, (d.n / maxDay) * 135)}px"></div>
+          <span>${d.i === 0 ? 'hoje' : fmtShort(addDays(TODAY, d.i))}</span>
+        </div>`).join('')}</div>
+      <div class="legend"><span><i class="hot"></i>Janela de aviso (${state.auto.days} dias)</span><span><i></i>Depois</span></div>
+    </div>
+
+    <div class="grid-eq">
+      <div class="card"><h2>Bairros com mais clientes</h2><p class="sub">Clique para ver os clientes do bairro.</p>
+        <div class="barlist" style="margin-top:10px">${bars(byBairro, byBairro[0].n)}</div></div>
+      <div class="card"><h2>Perfil da base</h2><p class="sub">Produto mais recente de cada cliente.</p>
+        <div class="barlist plain" style="margin-top:10px">${byProd.map(p => `<div class="row"><span>${p.label}</span><b>${p.n}</b></div>`).join('')}
+          <div class="row"><span>Ciclo médio de consumo (P13 e outros)</span><b>${avg} dias</b></div>
+          <div class="row"><span>Com ciclo calculado (2+ compras)</span><b>${calc} de ${clients.length}</b></div></div>
+        <div class="progress" style="margin-top:6px"><i style="width:${pct(calc, clients.length)}%"></i></div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* =====================================================================
+   Clientes
+   ===================================================================== */
+function filtersHTML() {
+  const f = state.filters;
+  const sel = (key, opts) => `<select data-filter="${key}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${f[key] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<div class="card">
+    <div class="card-head">
+      <h2>Clientes</h2>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" data-action="import">${icon('upload')} Importar planilha</button>
+        <button class="btn primary" data-action="new-client">${icon('plus')} Novo cliente</button>
+      </div>
+    </div>
+    <div class="fields">
+      <label class="f span2"><span>Buscar</span><input type="search" data-filter="q" placeholder="Nome ou telefone" value="${esc(f.q)}"></label>
+      <label class="f"><span>Bairro</span>${sel('bairro', [['', 'Todos'], ...BAIRROS.map(b => [b, b])])}</label>
+      <label class="f"><span>Produto</span>${sel('produto', [['', 'Todos'], ...Object.entries(PRODUCTS).map(([k, p]) => [k, p.label])])}</label>
+      <label class="f span2"><span>Situação do gás</span>${sel('situacao', [['', 'Todas'], ['mesa', 'Dinheiro na mesa (sem resposta)'], ['recontato', 'Recontatar hoje'], ['janela', 'Acaba em até 3 dias'], ['semana', 'Acaba em até 7 dias'], ['auto', 'Aviso automático de hoje'], ['followup', 'Chamar hoje (passou da data)'], ['atrasado', 'Passaram da data'], ['emdia', 'Em dia (mais de 7 dias)'], ['inativo', 'Inativos (+60 dias)']])}</label>
+      <label class="f"><span>Última compra, de</span><input type="date" data-filter="de" value="${esc(f.de)}"></label>
+      <label class="f"><span>Até</span><input type="date" data-filter="ate" value="${esc(f.ate)}"></label>
+      <label class="f span2"><span>Ordenação</span>${sel('ordem', [['recente', 'Compra mais recente'], ['proxima', 'Gás acaba primeiro'], ['antiga', 'Compra mais antiga'], ['valor', 'Maior valor pago'], ['nome', 'Nome (A–Z)']])}</label>
+    </div>
+    <div id="results" style="margin-top:20px">${resultsHTML()}</div>
+  </div>`;
+}
+
+function resultsHTML() {
+  const list = applyFilters(state.filters);
+  const pages = Math.max(1, Math.ceil(list.length / PAGE));
+  state.page = Math.min(state.page, pages);
+  const slice = list.slice((state.page - 1) * PAGE, state.page * PAGE);
+  const allOnPage = slice.length && slice.every(c => state.sel.has(c.id));
+  const hasFilter = JSON.stringify(state.filters) !== JSON.stringify(defaultFilters());
+  return `
+    <div class="selbar">
+      <b>${state.sel.size} ${state.sel.size === 1 ? 'selecionado' : 'selecionados'}</b>
+      ${allOnPage && list.length > slice.length ? `<button class="link" data-action="select-all" data-n="${list.length}">Selecionar todos os ${list.length} do filtro</button>` : ''}
+      <span class="spacer"></span>
+      <button class="btn" data-action="clear">Limpar filtros e seleção</button>
+      <button class="btn" data-action="save-segment" ${hasFilter ? '' : 'disabled'}>Salvar filtros como segmento</button>
+      <button class="btn flame" data-action="campaign-from-sel" ${state.sel.size ? '' : 'disabled'}>Criar campanha</button>
+    </div>
+    <p class="sub" style="margin-bottom:10px">${plural(list.length, 'cliente encontrado', 'clientes encontrados')}</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th><input type="checkbox" data-action="toggle-page" ${allOnPage ? 'checked' : ''} aria-label="Selecionar página"></th>
+        <th>Cliente</th><th>Telefone</th><th>Bairro</th><th>Produto</th><th>Última compra</th><th class="num">Valor pago</th><th>Compra a cada</th><th>Gás acaba</th></tr></thead>
+      <tbody>${slice.map(c => `
+        <tr class="clickable" data-action="detail" data-id="${c.id}">
+          <td><input type="checkbox" data-action="toggle-row" data-id="${c.id}" ${state.sel.has(c.id) ? 'checked' : ''} aria-label="Selecionar ${esc(c.name)}"></td>
+          <td class="name">${esc(c.name)}${c.optIn ? (mesaInfo(c) ? `<small style="color:#9a6b00">${mesaInfo(c).replied ? 'Parou de responder' : 'Sem resposta'} há ${mesaInfo(c).silent}d</small>` : '') : '<small>Não quer receber mensagens</small>'}</td>
+          <td style="white-space:nowrap">${fmtPhone(c.phone)}</td><td>${esc(c.bairro)}</td><td>${PRODUCTS[c.product].short}</td>
+          <td>${fmtDate(lastBuy(c))}</td><td class="num">${brl(c.value)}</td>
+          <td>${cycleText(c)}</td><td>${chip(c)}<small>${fmtDate(nextBuy(c))}</small></td>
+        </tr>`).join('')}</tbody></table>
+      ${slice.length ? '' : '<div class="empty">Nenhum cliente encontrado com esses filtros.</div>'}</div>
+    <div class="pager"><span>Página ${state.page} de ${pages}</span>
+      <div><button class="btn sm" data-action="page" data-d="-1" ${state.page <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" data-action="page" data-d="1" ${state.page >= pages ? 'disabled' : ''}>Próxima</button></div></div>`;
+}
+const viewClients = () => `<div class="stack">${filtersHTML()}</div>`;
+
+/* =====================================================================
+   Segmentações
+   ===================================================================== */
+function viewSegments() {
+  return `<div class="stack">
+    <div class="notice">Os públicos se atualizam sozinhos: quando um cliente compra, o ciclo dele é recalculado e ele sai (ou entra) dos segmentos.</div>
+    <div class="seg-grid">${allSegments().map(s => {
+      const n = applyFilters(s.f).filter(c => c.optIn).length;
+      return `<div class="card seg">
+        <div style="display:flex;justify-content:space-between;gap:8px"><h3>${esc(s.name)}</h3>${s.custom ? '<span class="badge blue">Salvo</span>' : ''}</div>
+        <div class="n">${n}</div>
+        <p class="sub">${esc(s.desc || 'Segmento salvo a partir dos filtros de Clientes.')}</p>
+        <div class="actions">
+          <button class="btn sm" data-action="seg-view" data-id="${s.id}">Ver clientes</button>
+          <button class="btn sm flame" data-action="seg-campaign" data-id="${s.id}">Criar campanha</button>
+          ${s.custom ? `<button class="link danger" data-action="seg-delete" data-id="${s.id}">Excluir</button>` : ''}
+        </div></div>`;
+    }).join('')}</div></div>`;
+}
+
+/* =====================================================================
+   Campanhas
+   ===================================================================== */
+const TYPE_LABEL = { recontato: 'Recontato', auto: 'Automática', promo: 'Promoção', sorteio: 'Sorteio', aviso: 'Aviso', reativacao: 'Reativação' };
+const salesOf = id => sales.filter(s => s.campaignId === id);
+
+function autoCardHTML() {
+  const a = state.auto;
+  const queue = clients.filter(c => matchSituacao(c, 'auto'));
+  const sample = queue[0];
+  return `<div class="card auto-card">
+    <div class="card-head">
+      <div><h2>Lembrete automático de recompra</h2>
+        <p class="sub">A plataforma calcula quanto tempo o gás de cada cliente dura e avisa antes de acabar. Nenhum disparo manual.</p></div>
+      <label class="switch" title="Ligar ou desligar"><input type="checkbox" data-auto="enabled" ${a.enabled ? 'checked' : ''}><i></i></label>
+    </div>
+    <div class="auto-grid">
+      <div>
+        <div class="auto-row">
+          <label class="f" style="flex:1"><span>Avisar quantos dias antes de acabar</span>
+            <select data-auto="days">${[1, 2, 3, 4, 5, 7].map(n => `<option value="${n}" ${a.days === n ? 'selected' : ''}>${plural(n, 'dia', 'dias')} antes</option>`).join('')}</select></label>
+          <label class="f" style="flex:1"><span>Horário do envio</span>
+            <select data-auto="hour">${['08:00', '09:00', '10:00', '11:00', '14:00', '16:00'].map(h => `<option ${a.hour === h ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
+        </div>
+        <label class="f"><span>Mensagem</span><textarea data-auto="msg">${esc(a.msg)}</textarea></label>
+        <div class="vars">${['{nome}', '{dias}', '{bairro}', '{ultima_compra}', '{valor}'].map(v => `<button data-action="var" data-v="${v}" data-target="auto">${v}</button>`).join('')}</div>
+        <p class="sub" style="margin-top:14px"><b>Como funciona o cálculo:</b> com 1 compra, usa a estimativa do produto (P13 = 30 dias). A partir da 2ª compra, usa a média real dos intervalos daquele cliente e se ajusta a cada nova compra.</p>
+      </div>
+      <div>
+        <div class="phone"><small>Prévia · ${sample ? esc(sample.name) : 'exemplo'}</small><div class="bubble" id="auto-preview">${fmtWA(fillMsg(a.msg, sample))}</div></div>
+        <p style="margin:14px 0 6px;font-weight:700">${a.enabled ? plural(queue.length, 'cliente entra', 'clientes entram') + ' na fila hoje' : 'Envio automático desligado'}</p>
+        ${queue.slice(0, 4).map(c => `<div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;color:var(--muted)"><span>${esc(c.name)}</span><span>compra a cada ${cycleInfo(c).days}d · faltam ${daysLeft(c)}d</span></div>`).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+
+function recontactCardHTML() {
+  const r = state.recontact;
+  const queue = clients.filter(c => mesaInfo(c)?.due);
+  const sample = queue[0] || clients.find(c => mesaInfo(c));
+  return `<div class="card auto-card" style="border-color:#b5d9c0;background:linear-gradient(180deg,#f4fbf6,#fff 60%)">
+    <div class="card-head">
+      <div><h2>Recontato de quem parou de responder</h2>
+        <p class="sub">Se o cliente recebe a mensagem e não responde nem compra, o sistema lembra e tenta de novo, até o limite que você definir.</p></div>
+      <label class="switch" title="Ligar ou desligar"><input type="checkbox" data-rc="enabled" ${r.enabled ? 'checked' : ''}><i></i></label>
+    </div>
+    <div class="auto-grid">
+      <div>
+        <div class="auto-row">
+          <label class="f" style="flex:1"><span>Recontatar após</span><select data-rc="afterDays">${[1, 2, 3, 5, 7].map(n => `<option value="${n}" ${r.afterDays === n ? 'selected' : ''}>${plural(n, 'dia', 'dias')} sem resposta</option>`).join('')}</select></label>
+          <label class="f" style="flex:1"><span>Máximo de mensagens por lead</span><select data-rc="maxTries">${[2, 3, 4].map(n => `<option value="${n}" ${r.maxTries === n ? 'selected' : ''}>${n} no total</option>`).join('')}</select></label>
+          <label class="f" style="flex:1"><span>Horário</span><select data-rc="hour">${['09:00', '10:00', '11:00', '14:00', '16:00'].map(h => `<option ${r.hour === h ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
+        </div>
+        <label class="f"><span>Mensagem de recontato</span><textarea data-rc="msg">${esc(r.msg)}</textarea></label>
+        <div class="vars">${['{nome}', '{bairro}', '{ultima_compra}', '{valor}'].map(v => `<button data-action="var" data-v="${v}" data-target="rc">${v}</button>`).join('')}</div>
+        <p class="sub" style="margin-top:14px">Quem compra sai da lista na hora. Quem esgota as tentativas fica marcado para você ligar ou descartar.</p>
+      </div>
+      <div>
+        <div class="phone"><small>Prévia · ${sample ? esc(sample.name) : 'exemplo'}</small><div class="bubble" id="rc-preview">${fmtWA(fillMsg(r.msg, sample))}</div></div>
+        <p style="margin:14px 0 6px;font-weight:700">${r.enabled ? plural(queue.length, 'lead entra', 'leads entram') + ' na fila hoje' : 'Recontato automático desligado'}</p>
+        ${queue.slice(0, 4).map(c => { const m = mesaInfo(c); return `<div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;color:var(--muted)"><span>${esc(c.name)}</span><span>${m.replied ? 'parou de responder' : 'sem resposta'} há ${m.silent}d · ${m.tries} msg</span></div>`; }).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+
+function campaignCard(c) {
+  const sold = salesOf(c.id);
+  const status = c.type === 'auto' ? (state.auto.enabled ? 'Ativa' : 'Desligada') : c.status;
+  const bcls = { Ativa: 'green', Concluída: 'green', Processando: 'blue', Pausada: 'amber', Cancelada: 'red', Desligada: 'red' }[status];
+  const k = (key, val) => `<b data-c="${c.id}" data-k="${key}">${val}</b>`;
+  const live = c.status === 'Processando' && c.type !== 'auto';
+  return `<div class="card" data-card="${c.id}">
+    <div class="card-head" style="margin-bottom:6px">
+      <div><h2>${esc(c.name)}</h2><p class="sub">Intervalo entre envios: ${c.interval[0]} a ${c.interval[1]} segundos · criada em ${fmtDate(c.created)}</p></div>
+      <div class="badges"><span class="badge">${TYPE_LABEL[c.type]}</span><span class="badge ${bcls}" data-c="${c.id}" data-k="status">${status}</span></div>
+    </div>
+    ${live ? `<div class="progress"><i data-c="${c.id}" data-k="bar" style="width:${pct(c.enviados, c.dest)}%"></i></div>` : ''}
+    <div class="camp-stats">
+      <div><span>Destinatários</span>${k('dest', c.dest)}</div><div><span>Enviados</span>${k('enviados', c.enviados)}</div>
+      <div><span>Entregues</span>${k('entregues', c.entregues)}</div><div><span>Lidos</span>${k('lidos', c.lidos)}</div>
+      <div><span>Respondidos</span>${k('respondidos', c.respondidos)}</div><div><span>Vendas</span>${k('vendas', sold.length)}</div>
+    </div>
+    <div class="camp-actions">
+      <button class="link" data-action="interval" data-id="${c.id}">Alterar intervalo</button>
+      <button class="link" data-action="history" data-id="${c.id}">Ver histórico de mensagens</button>
+      <span class="spacer"></span>
+      ${c.type === 'auto' ? '' : `
+        ${c.status === 'Processando' ? `<button class="btn sm" data-action="pause" data-id="${c.id}">Pausar</button>` : ''}
+        ${c.status === 'Pausada' ? `<button class="btn sm" data-action="resume" data-id="${c.id}">Retomar</button>` : ''}
+        ${['Processando', 'Pausada'].includes(c.status) ? `<button class="btn sm" data-action="cancel" data-id="${c.id}">Cancelar</button>` : ''}
+        <button class="btn sm danger" data-action="delete-campaign" data-id="${c.id}">Excluir campanha</button>`}
+    </div>
+  </div>`;
+}
+
+function viewCampaigns() {
+  return `<div class="stack">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <p class="sub">Envios com intervalo aleatório entre mensagens, com histórico por destinatário.</p>
+      <div style="display:flex;gap:10px"><button class="btn" data-action="nav" data-view="sales">Registrar vendas</button><button class="btn primary" data-action="new-campaign">${icon('plus')} Nova campanha</button></div>
+    </div>
+    ${autoCardHTML()}
+    ${recontactCardHTML()}
+    ${campaigns.map(campaignCard).join('')}
+  </div>`;
+}
+
+/* =====================================================================
+   Vendas
+   ===================================================================== */
+function viewSales() {
+  const list = sales.filter(s => state.salesCampaign === '' || String(s.campaignId ?? 'direto') === state.salesCampaign);
+  const pages = Math.max(1, Math.ceil(list.length / PAGE));
+  state.salesPage = Math.min(state.salesPage, pages);
+  const slice = list.slice((state.salesPage - 1) * PAGE, state.salesPage * PAGE);
+  const rev = list.reduce((s, x) => s + x.value, 0);
+  const attributed = list.filter(s => s.campaignId).length;
+  return `<div class="stack">
+    <div class="kpis">
+      <div class="kpi"><span>Vendas registradas</span><strong>${list.length}</strong></div>
+      <div class="kpi"><span>Receita</span><strong>${brl(rev)}</strong></div>
+      <div class="kpi"><span>Ticket médio</span><strong>${brl(list.length ? rev / list.length : 0)}</strong></div>
+      <div class="kpi"><span>Vieram de campanhas</span><strong>${pct(attributed, list.length)}%</strong><small>${attributed} vendas</small></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><div><h2>Registro de vendas</h2><p class="sub">Ao registrar, o histórico do cliente ganha uma compra e o ciclo de consumo dele é recalculado.</p></div>
+        <button class="btn primary" data-action="new-sale">${icon('plus')} Registrar venda</button></div>
+      <label class="f" style="max-width:420px;margin-bottom:16px"><span>Filtrar por origem</span>
+        <select data-sales-filter><option value="">Todas</option><option value="direto" ${state.salesCampaign === 'direto' ? 'selected' : ''}>Pedido direto (sem campanha)</option>
+        ${campaigns.map(c => `<option value="${c.id}" ${state.salesCampaign === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <div class="table-wrap"><table><thead><tr><th>Data</th><th>Cliente</th><th>Bairro</th><th>Produto</th><th class="num">Valor</th><th>Origem</th></tr></thead>
+        <tbody>${slice.map(s => {
+          const c = clients.find(x => x.id === s.clientId); const camp = campaigns.find(x => x.id === s.campaignId);
+          return `<tr><td>${fmtDate(s.date)}</td><td class="name">${esc(c?.name ?? '—')}<small>${c ? fmtPhone(c.phone) : ''}</small></td><td>${esc(c?.bairro ?? '')}</td><td>${PRODUCTS[s.product].short}</td><td class="num">${brl(s.value)}</td><td>${camp ? esc(camp.name) : '<span class="badge">Pedido direto</span>'}</td></tr>`;
+        }).join('')}</tbody></table>${slice.length ? '' : '<div class="empty">Nenhuma venda nesse filtro.</div>'}</div>
+      <div class="pager"><span>${list.length} vendas · página ${state.salesPage} de ${pages}</span>
+        <div><button class="btn sm" data-action="sales-page" data-d="-1" ${state.salesPage <= 1 ? 'disabled' : ''}>Anterior</button><button class="btn sm" data-action="sales-page" data-d="1" ${state.salesPage >= pages ? 'disabled' : ''}>Próxima</button></div></div>
+    </div></div>`;
+}
+
+/* =====================================================================
+   Erros de cadastro
+   ===================================================================== */
+function viewErrors() {
+  if (!errors.length) return '<div class="card"><div class="empty">Tudo certo. Nenhum cadastro com erro.</div></div>';
+  return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>Bairro</th><th>Problema</th><th>Telefone</th><th>Data da compra</th><th></th></tr></thead><tbody>
+    ${errors.map(e => `<tr><td class="name">${esc(e.name)}</td><td>${esc(e.bairro)}</td><td><span class="badge red">${esc(e.reason)}</span></td>
+      <td><input type="tel" data-err-phone="${e.id}" placeholder="(65) 99999-9999" value="${/\d{10,}/.test(e.phone.replace(/\D/g, '')) ? esc(e.phone) : ''}"></td>
+      <td><input type="date" data-err-date="${e.id}" value="${/^\d{4}-/.test(e.date) ? esc(e.date) : ''}"></td>
+      <td style="white-space:nowrap"><button class="btn sm primary" data-action="fix-error" data-id="${e.id}">Corrigir</button> <button class="link danger" data-action="drop-error" data-id="${e.id}">Descartar</button></td></tr>`).join('')}
+  </tbody></table></div><p class="err" id="err-msg"></p></div>`;
+}
+
+/* =====================================================================
+   WhatsApp
+   ===================================================================== */
+function qrSVG() {
+  const n = 25, r = mulberry32(Math.floor(Math.random() * 9999));
+  const finder = (x, y) => `<rect x="${x}" y="${y}" width="7" height="7" fill="#111"/><rect x="${x + 1}" y="${y + 1}" width="5" height="5" fill="#fff"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3" fill="#111"/>`;
+  let cells = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if ((x < 8 && y < 8) || (x > n - 9 && y < 8) || (x < 8 && y > n - 9)) continue;
+    if (r() > 0.52) cells += `<rect x="${x}" y="${y}" width="1" height="1" fill="#111"/>`;
+  }
+  return `<svg class="qr" viewBox="-1 -1 ${n + 2} ${n + 2}"><rect x="-1" y="-1" width="${n + 2}" height="${n + 2}" fill="#fff"/>${cells}${finder(0, 0)}${finder(n - 7, 0)}${finder(0, n - 7)}</svg>`;
+}
+function viewWhatsApp() {
+  const w = state.wa;
+  const sentToday = 47;
+  return `<div class="wa-layout">
+    <div class="card">
+      <h2>Conectar seu WhatsApp</h2><p class="sub">Conecte ou reconecte o número usado nas suas campanhas.</p>
+      <label class="f" style="margin-top:16px"><span>Instância</span><select><option>WhatsApp Chapada Gás</option></select></label>
+      <div class="status-line ${w.connected ? '' : 'off'}"><i></i>${w.connected ? 'Conectado · +55 65 99***-**21' : w.qr ? 'Aguardando leitura do QR Code…' : 'Desconectado'}</div>
+      ${w.connected ? `<p class="sub">Mensagens enviadas hoje: <b>${sentToday}</b> · intervalo aleatório de 15 a 30 s entre envios.</p>
+        <div style="margin-top:16px"><button class="btn danger" data-action="wa-disconnect">Desconectar</button></div>`
+      : w.qr ? `${qrSVG()}<p class="sub">No celular, abra o WhatsApp → Aparelhos conectados → Conectar um aparelho e escaneie o QR Code.</p>
+        <div style="margin-top:14px;display:flex;gap:10px"><button class="btn primary" data-action="wa-confirm">Simular leitura do QR</button><button class="btn" data-action="wa-cancel">Cancelar</button></div>`
+      : `<p class="sub" style="margin:8px 0 16px">Nenhum envio será feito enquanto o WhatsApp estiver desconectado.</p><button class="btn primary" data-action="wa-connect">Conectar WhatsApp</button>`}
+    </div>
+    <div class="card"><h2>Para o número não ser bloqueado</h2>
+      <ul class="tips"><li><b>Intervalo entre mensagens:</b> a plataforma sorteia de 15 a 30 segundos para parecer envio humano.</li>
+        <li><b>Só quem aceitou:</b> clientes marcados como “não quer receber” ficam fora de qualquer disparo.</li>
+        <li><b>Mensagem com nome e contexto:</b> use <code>{nome}</code> e <code>{bairro}</code>. Evite o mesmo texto genérico para todos.</li>
+        <li><b>Respostas voltam para você:</b> quem responde “SIM” aparece como retorno para a equipe atender.</li></ul>
+    </div></div>`;
+}
+
+/* =====================================================================
+   Roteamento / render
+   ===================================================================== */
+function render() {
+  renderChrome();
+  const views = { overview: viewOverview, clients: viewClients, import: viewImport, segments: viewSegments, campaigns: viewCampaigns, sales: viewSales, errors: viewErrors, whatsapp: viewWhatsApp };
+  $('#content').innerHTML = views[state.view]();
+}
+function go(view) { state.view = view; render(); window.scrollTo({ top: 0 }); }
+function refreshResults() { const r = $('#results'); if (r) r.innerHTML = resultsHTML(); }
+
+/* =====================================================================
+   Modal e toast
+   ===================================================================== */
+const modalEl = $('#modal');
+function openModal(title, body, wide = false) {
+  modalEl.className = wide ? 'wide' : '';
+  modalEl.innerHTML = `<div class="m-head"><h2>${title}</h2><button class="m-x" data-action="close" aria-label="Fechar">×</button></div><div class="m-body">${body}</div>`;
+  if (!modalEl.open) modalEl.showModal();
+}
+const closeModal = () => modalEl.open && modalEl.close();
+modalEl.addEventListener('click', e => { if (e.target === modalEl) closeModal(); });
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+/* ---- ficha do cliente ---- */
+function openDetail(id) {
+  const c = clients.find(x => x.id === id); if (!c) return;
+  const ci = cycleInfo(c), d = daysLeft(c);
+  const hist = c.history.slice().reverse().map((h, i, arr) => {
+    const prev = arr[i + 1];
+    return `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eef1f6"><span>${fmtDate(h)}</span><span class="sub">${prev ? `+${diffDays(h, prev)} dias desde a anterior` : 'primeira compra registrada'}</span></div>`;
+  }).join('');
+  const headline = isInactive(c) ? `Sem comprar há ${sinceLast(c)} dias` : d < 0 ? `Passou ${plural(-d, 'dia', 'dias')} da data prevista` : d === 0 ? 'O gás deve acabar hoje' : `Faltam ${plural(d, 'dia', 'dias')} para acabar o gás`;
+  const m = mesaInfo(c);
+  const mesaBlock = m ? `<div class="notice" style="background:var(--amber-soft);color:#7a5200;margin-top:12px"><b>${m.replied ? 'Respondeu e parou de responder' : 'Nunca respondeu'} há ${plural(m.silent, 'dia', 'dias')}</b><br>${esc(c.contact.kind)} em ${fmtDate(c.contact.date)} · ${plural(m.tries, 'mensagem enviada', 'mensagens enviadas')} · potencial de ${brl(c.value)}.
+      <br><small>${m.exhausted ? 'Tentativas esgotadas: vale ligar ou descartar o lead.' : m.due ? 'Já pode recontatar.' : `Próximo recontato sugerido em ${plural(state.recontact.afterDays - m.silent, 'dia', 'dias')}.`}</small></div>` : '';
+  openModal(esc(c.name), `
+    <div class="notice" style="background:${d <= 3 ? 'var(--flame-soft)' : 'var(--blue-soft)'};color:${d <= 3 ? '#a8470a' : '#14532d'}">
+      <b style="font-size:16px">${headline}</b><br>Compra gás a cada <b>${ci.days} dias</b> · previsão de recompra em <b>${fmtDate(nextBuy(c))}</b>.
+      ${ci.est ? '<br><small>Ainda com 1 compra: usando a média de 30 dias do botijão. A partir da 2ª compra o cálculo passa a ser deste cliente.</small>' : `<br><small>Média calculada com ${ci.n} compras registradas.</small>`}
+    </div>
+    ${mesaBlock}
+    <div class="detail-grid" style="margin:18px 0">
+      <div><small>Telefone</small><b>${fmtPhone(c.phone)}</b></div><div><small>Bairro</small><b>${esc(c.bairro)}</b></div>
+      <div><small>Produto</small><b>${PRODUCTS[c.product].label}</b></div><div><small>Última compra</small><b>${fmtDate(lastBuy(c))} · ${brl(c.value)}</b></div>
+      <div><small>Pedidos no total</small><b>${c.orders}</b></div><div><small>Mensagens</small><b>${c.optIn ? 'Aceita receber' : 'Não quer receber'}</b></div>
+    </div>
+    <h3 style="font-size:15px;margin-bottom:6px">Histórico de compras</h3>${hist}
+    <div class="m-foot">
+      <button class="btn" data-action="mark-contacted" data-id="${c.id}" ${c.contacted ? 'disabled' : ''}>${c.contacted ? 'Já contatado' : 'Marcar como contatado'}</button>
+      <button class="btn" data-action="send-now" data-id="${c.id}" ${c.optIn ? '' : 'disabled'}>Enviar lembrete agora</button>
+      ${m ? `<button class="btn" data-action="close-lead" data-id="${c.id}">Descartar lead</button><button class="btn flame" data-action="recontact-now" data-id="${c.id}">Recontatar agora</button>` : ''}
+      <button class="btn primary" data-action="new-sale" data-id="${c.id}">Registrar venda</button>
+    </div>`);
+}
+
+/* ---- novo cliente ---- */
+function openNewClient() {
+  openModal('Novo cliente', `<form id="f-client" class="form-grid">
+    <label class="f full"><span>Nome</span><input type="text" name="name" required></label>
+    <label class="f"><span>Telefone (com DDD)</span><input type="tel" name="phone" placeholder="(65) 99999-9999" required></label>
+    <label class="f"><span>Bairro</span><input type="text" name="bairro" list="bairros" required><datalist id="bairros">${BAIRROS.map(b => `<option value="${b}">`).join('')}</datalist></label>
+    <label class="f"><span>Produto</span><select name="product">${Object.entries(PRODUCTS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('')}</select></label>
+    <label class="f"><span>Valor pago (R$)</span><input type="number" name="value" step="0.01" value="132" required></label>
+    <label class="f"><span>Data da última compra</span><input type="date" name="date" value="${toISO(TODAY)}" max="${toISO(TODAY)}" required></label>
+    <label class="f" style="display:flex;gap:8px;align-items:end"><input type="checkbox" name="optIn" checked> <span style="margin:0">Aceita receber mensagens</span></label>
+    <p class="err full" id="f-err"></p>
+    <div class="m-foot full" style="margin:0"><button type="button" class="btn" data-action="close">Cancelar</button><button class="btn primary">Cadastrar</button></div></form>`);
+  $('#f-client').onsubmit = e => {
+    e.preventDefault();
+    const f = new FormData(e.target), phone = normalizePhone(f.get('phone')), date = parseDate(f.get('date'));
+    if (!phone) return ($('#f-err').textContent = 'Telefone inválido. Use DDD + número.');
+    if (clients.some(c => c.phone === phone)) return ($('#f-err').textContent = 'Já existe um cliente com esse telefone.');
+    if (!date) return ($('#f-err').textContent = 'Data inválida.');
+    clients.unshift(makeClient({ name: f.get('name').trim(), phone, bairro: f.get('bairro').trim(), product: f.get('product'), history: [date], value: +f.get('value'), optIn: !!f.get('optIn') }));
+    closeModal(); toast('Cliente cadastrado'); state.view === 'clients' ? refreshResults() : go('clients');
+  };
+}
+
+/* ---- importar planilha ---- */
+const CSV_TEMPLATE = 'nome;telefone;bairro;data da ultima compra;valor;historico de compras\nMaria Souza;(65) 99123-4567;Centro;12/11/2026;132;12/09/2026|14/10/2026\nJoão Lima;65 99876-5432;Vila Nova;02/11/2026;132;\n';
+const importLog = [
+  { file: 'clientes-novembro.csv', date: addDays(TODAY, -12), ok: 112, bad: 3 },
+  { file: 'base-antiga-whatsapp.xlsx', date: addDays(TODAY, -30), ok: 148, bad: 5 },
+];
+
+function sampleCSV() {
+  const f = n => fmtDate(addDays(TODAY, -n));
+  const rows = [
+    ['Dona Cida', '65 99211-3345', 'Centro', f(27), '132', `${f(88)}|${f(58)}`],
+    ['Seu Valdir', '(65) 99870-1122', 'Vila Nova', f(29), '132', `${f(120)}|${f(90)}|${f(60)}`],
+    ['Padaria Pão Quente', '65 3321-4455', 'São Jorge', f(40), '455', `${f(115)}|${f(77)}`],
+    ['Joana Martins', '65 99654-0098', 'Bela Vista', f(12), '132', ''],
+    ['Cláudio Reis', '(65) 99312-7788', 'Alto da Serra', f(31), '137', `${f(63)}`],
+    ['Lúcia Ferraz', '65 98877-6655', 'Jardim das Flores', f(5), '132', `${f(36)}|${f(66)}|${f(97)}`],
+    ['Restaurante Sabor da Serra', '(65) 99100-2233', 'Centro', f(20), '198', `${f(62)}|${f(104)}`],
+    ['Marcos Paulo', '65 99445-8812', 'Santa Luzia', f(33), '132', `${f(64)}`],
+    ['Ivone Barros', '6599', 'Boa Esperança', f(10), '132', ''],
+    ['Tião do Gás', '(65) 99001-4455', 'Parque Industrial', '31/02/2026', '132', ''],
+  ];
+  return 'nome;telefone;bairro;data da ultima compra;valor;historico de compras\n' + rows.map(r => r.join(';')).join('\n');
+}
+
+function parseSheetText(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.replace(/[;,\s]/g, ''));
+  if (lines.length < 2) return [];
+  const delim = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ';' : ',';
+  const head = lines[0].split(delim).map(norm);
+  const col = (...names) => head.findIndex(h => names.some(n => h.includes(n)));
+  const ix = { name: col('nome'), phone: col('telefone', 'whatsapp', 'celular'), bairro: col('bairro'), date: col('ultima', 'data'), value: col('valor', 'pagou'), hist: col('historico') };
+  const seen = new Set();
+  return lines.slice(1).map(l => {
+    const p = l.split(delim).map(x => x.trim().replace(/^"|"$/g, ''));
+    const get = i => (i >= 0 ? p[i] || '' : '');
+    const name = get(ix.name), phoneRaw = get(ix.phone), phone = normalizePhone(phoneRaw), last = parseDate(get(ix.date));
+    const hist = get(ix.hist).split('|').map(parseDate).filter(Boolean);
+    const reason = !name ? 'Nome ausente' : !phone ? 'Telefone inválido' : !last ? 'Data da compra inválida'
+      : (clients.some(c => c.phone === phone) || seen.has(phone)) ? 'Telefone já cadastrado' : '';
+    if (phone) seen.add(phone);
+    const value = parseFloat(get(ix.value).replace(/[^\d,.-]/g, '').replace(',', '.')) || PRODUCTS.P13.price;
+    return { name, phoneRaw, phone, bairro: get(ix.bairro), dateRaw: get(ix.date), last, hist, value, reason };
+  });
+}
+
+async function handleFile(file) {
+  try {
+    let text;
+    if (/\.xlsx?$/i.test(file.name)) {
+      if (typeof XLSX === 'undefined') return toast('Para ler Excel é preciso internet. Salve como CSV e tente de novo.');
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+      text = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]], { FS: ';', dateNF: 'dd/mm/yyyy' });
+    } else text = await file.text();
+    const rows = parseSheetText(text);
+    if (!rows.length) return toast('Não encontrei linhas nessa planilha. Confira o cabeçalho.');
+    state.pending = { file: file.name, rows };
+    render();
+    $('#preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) { toast('Não consegui ler esse arquivo.'); }
+}
+
+function commitRows(p) {
+  let ok = 0, bad = 0;
+  p.rows.forEach(r => {
+    if (r.reason) {
+      errors.push({ id: nextErrorId++, name: r.name || '(sem nome)', phone: r.phoneRaw, bairro: r.bairro || '—', date: r.last ? toISO(r.last) : r.dateRaw, reason: r.reason });
+      bad++;
+    } else {
+      clients.unshift(makeClient({ name: r.name, phone: r.phone, bairro: r.bairro || 'Sem bairro', product: 'P13', history: [...r.hist, r.last], value: r.value }));
+      ok++;
+    }
+  });
+  importLog.unshift({ file: p.file, date: TODAY, ok, bad });
+  return { ok, bad };
+}
+
+function previewHTML(p) {
+  const okN = p.rows.filter(r => !r.reason).length, badN = p.rows.length - okN;
+  const withCycle = p.rows.filter(r => !r.reason && r.hist.length >= 1).length;
+  return `<div class="card" id="preview" style="border-color:#9fd3b0">
+    <div class="card-head"><div><h2>Conferir antes de importar</h2><p class="sub">Arquivo <b>${esc(p.file)}</b> · ${plural(p.rows.length, 'linha', 'linhas')}</p></div>
+      <div class="badges"><span class="badge green">${okN} prontos</span>${badN ? `<span class="badge red">${badN} com erro</span>` : ''}${withCycle ? `<span class="badge blue">${withCycle} já com ciclo calculado</span>` : ''}</div></div>
+    <div class="table-wrap"><table><thead><tr><th>Nome</th><th>Telefone</th><th>Bairro</th><th>Última compra</th><th>Compras antigas</th><th class="num">Valor</th><th>Situação</th></tr></thead><tbody>
+      ${p.rows.slice(0, 10).map(r => `<tr><td class="name">${esc(r.name || '—')}</td><td style="white-space:nowrap">${r.phone ? fmtPhone(r.phone) : esc(r.phoneRaw || '—')}</td><td>${esc(r.bairro || '—')}</td>
+        <td>${r.last ? fmtDate(r.last) : esc(r.dateRaw || '—')}</td><td>${r.hist.length || '—'}</td><td class="num">${brl(r.value)}</td>
+        <td>${r.reason ? `<span class="badge red">${esc(r.reason)}</span>` : '<span class="badge green">Pronto</span>'}</td></tr>`).join('')}
+    </tbody></table></div>
+    ${p.rows.length > 10 ? `<p class="sub" style="margin-top:8px">Mostrando 10 de ${p.rows.length} linhas.</p>` : ''}
+    <p class="sub" style="margin-top:10px">Linhas com erro vão para <b>Erros de Cadastro</b>, onde dá para corrigir sem refazer a planilha.</p>
+    <div class="m-foot"><button class="btn" data-action="cancel-import">Cancelar</button><button class="btn primary" data-action="confirm-import" ${okN ? '' : 'disabled'}>Importar ${plural(okN, 'cliente', 'clientes')}</button></div>
+  </div>`;
+}
+
+function viewImport() {
+  return `<div class="stack">
+    ${state.pending ? previewHTML(state.pending) : ''}
+    <div class="card">
+      <h2>Traga sua base de clientes</h2>
+      <p class="sub">Planilha do Excel ou CSV, exportada do WhatsApp, caderno digitalizado ou outro sistema.</p>
+      <div class="steps">
+        <div class="step"><b class="n">1</b><p><b>Baixe o modelo</b></p><p class="sub">Ou use a sua planilha: o sistema reconhece as colunas pelo nome.</p></div>
+        <div class="step"><b class="n">2</b><p><b>Preencha os dados</b></p><p class="sub">Nome, telefone, bairro, data da última compra e quanto pagou.</p></div>
+        <div class="step"><b class="n">3</b><p><b>Envie e confira</b></p><p class="sub">Você vê tudo antes de importar. Erros ficam separados para corrigir.</p></div>
+      </div>
+      <label class="dropzone big" for="csv-file">
+        <svg class="ic" viewBox="0 0 24 24" style="width:34px;height:34px;color:var(--blue)">${ICONS.upload}</svg>
+        <p style="font-weight:700;color:var(--ink);margin-top:8px">Arraste a planilha aqui ou clique para escolher</p>
+        <p class="sub">Aceita .xlsx, .xls e .csv</p>
+        <input type="file" id="csv-file" accept=".csv,.xlsx,.xls,text/csv" hidden>
+      </label>
+      <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+        <button class="btn" data-action="template">Baixar modelo (CSV)</button>
+        <button class="btn" data-action="pick-sample">Usar planilha de exemplo</button>
+      </div>
+    </div>
+    <div class="grid-eq">
+      <div class="card"><h2>Colunas da planilha</h2><p class="sub">Os nomes podem variar um pouco (ex.: “celular”, “whatsapp”).</p>
+        <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Coluna</th><th>Obrigatória</th><th>Exemplo</th></tr></thead><tbody>
+          <tr><td><b>nome</b></td><td><span class="badge green">Sim</span></td><td>Maria Souza</td></tr>
+          <tr><td><b>telefone</b></td><td><span class="badge green">Sim</span></td><td>(65) 99123-4567</td></tr>
+          <tr><td><b>bairro</b></td><td><span class="badge">Recomendado</span></td><td>Centro</td></tr>
+          <tr><td><b>data da ultima compra</b></td><td><span class="badge green">Sim</span></td><td>12/11/2026</td></tr>
+          <tr><td><b>valor</b></td><td><span class="badge">Recomendado</span></td><td>132,00</td></tr>
+          <tr><td><b>historico de compras</b></td><td><span class="badge blue">Opcional</span></td><td>12/09/2026|14/10/2026</td></tr>
+        </tbody></table></div>
+        <p class="sub" style="margin-top:12px"><b>Dica:</b> se você tiver as datas de compras antigas, coloque em “historico de compras” separadas por <code>|</code>. Assim o sistema já calcula quanto tempo o gás de cada cliente dura.</p></div>
+      <div class="card"><h2>Importações anteriores</h2><p class="sub">Histórico de planilhas enviadas.</p>
+        <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Arquivo</th><th>Data</th><th class="num">Importados</th><th class="num">Erros</th></tr></thead><tbody>
+          ${importLog.map(l => `<tr><td class="name" style="color:var(--ink)">${esc(l.file)}</td><td>${fmtDate(l.date)}</td><td class="num">${l.ok}</td><td class="num">${l.bad ? `<span class="badge red">${l.bad}</span>` : '0'}</td></tr>`).join('')}
+        </tbody></table></div></div>
+    </div>
+  </div>`;
+}
+
+/* ---- registrar venda ---- */
+function openNewSale(clientId) {
+  const pre = clients.find(c => c.id === clientId);
+  openModal('Registrar venda', `<form id="f-sale" class="form-grid">
+    <label class="f full"><span>Cliente (nome ou telefone)</span><input type="text" name="client" list="client-list" autocomplete="off" required value="${pre ? esc(pre.name + ' — ' + fmtPhone(pre.phone)) : ''}">
+      <datalist id="client-list">${clients.map(c => `<option value="${esc(c.name + ' — ' + fmtPhone(c.phone))}">`).join('')}</datalist></label>
+    <label class="f"><span>Produto</span><select name="product">${Object.entries(PRODUCTS).map(([k, p]) => `<option value="${k}" ${pre && pre.product === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
+    <label class="f"><span>Valor (R$)</span><input type="number" step="0.01" name="value" value="${pre ? pre.value : 132}" required></label>
+    <label class="f"><span>Data da venda</span><input type="date" name="date" value="${toISO(TODAY)}" max="${toISO(TODAY)}" required></label>
+    <label class="f"><span>Veio de qual campanha?</span><select name="campaign"><option value="">Pedido direto (sem campanha)</option>${campaigns.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
+    <p class="err full" id="f-err"></p>
+    <div class="m-foot full" style="margin:0"><button type="button" class="btn" data-action="close">Cancelar</button><button class="btn primary">Registrar venda</button></div></form>`);
+  $('#f-sale').onsubmit = e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const c = clients.find(x => esc(x.name + ' — ' + fmtPhone(x.phone)) === esc(f.get('client')));
+    if (!c) return ($('#f-err').textContent = 'Escolha um cliente da lista.');
+    const date = parseDate(f.get('date'));
+    if (!date) return ($('#f-err').textContent = 'Data inválida.');
+    const before = cycleInfo(c);
+    c.history.push(date); c.history.sort((a, b) => a - b);
+    c.product = f.get('product'); c.value = +f.get('value'); c.orders++; c.contacted = false; c.contact = null;
+    sales.unshift({ id: nextSaleId++, clientId: c.id, date, product: c.product, value: c.value, campaignId: f.get('campaign') ? +f.get('campaign') : null });
+    sales.sort((a, b) => b.date - a.date);
+    const after = cycleInfo(c);
+    closeModal();
+    toast(`Venda registrada. ${c.name.split(' ')[0]} agora compra a cada ${after.days} dias${before.days !== after.days || before.est !== after.est ? ' (ciclo recalculado)' : ''}.`);
+    render();
+  };
+}
+
+/* ---- campanha nova ---- */
+function audiences() {
+  const list = [];
+  if (state.sel.size) list.push({ key: 'sel', label: `Clientes selecionados (${state.sel.size})`, ids: [...state.sel] });
+  const due = clients.filter(c => mesaInfo(c)?.due).map(c => c.id);
+  if (due.length) list.push({ key: 'recontato', label: `Leads sem resposta prontos para recontato (${due.length})`, ids: due });
+  allSegments().forEach(s => list.push({ key: s.id, label: s.name, ids: applyFilters(s.f).map(c => c.id) }));
+  list.push({ key: 'all', label: 'Toda a base', ids: clients.map(c => c.id) });
+  return list.map(a => ({ ...a, ids: a.ids.filter(id => clients.find(c => c.id === id)?.optIn) }));
+}
+function openNewCampaign(preKey, preset = {}) {
+  const auds = audiences();
+  const key = preKey && auds.some(a => a.key === preKey) ? preKey : auds[0].key;
+  openModal('Nova campanha', `<form id="f-camp" class="form-grid">
+    <label class="f full"><span>Nome da campanha</span><input type="text" name="name" placeholder="Ex.: Promoção de Natal" value="${esc(preset.name || '')}" required></label>
+    <div class="f full"><span style="display:block;margin-bottom:6px">Tipo</span><div class="radio-row">
+      ${[['promo', 'Promoção'], ['sorteio', 'Sorteio'], ['aviso', 'Aviso / comunicado'], ['recontato', 'Recontato']].map(([v, l], i) => `<label><input type="radio" name="type" value="${v}" ${(preset.type ? preset.type === v : i === 0) ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <label class="f"><span>Público</span><select name="aud">${auds.map(a => `<option value="${a.key}" ${a.key === key ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>
+    <label class="f"><span>Intervalo entre envios</span><select name="interval"><option value="15,30">15 a 30 segundos</option><option value="30,60">30 a 60 segundos</option><option value="60,120">1 a 2 minutos</option></select></label>
+    <p class="sub full" id="aud-count"></p>
+    <div class="full"><label class="f"><span>Mensagem</span><textarea name="msg" required placeholder="Olá, {nome}! ...">${esc(preset.msg || '')}</textarea></label>
+      <div class="vars">${['{nome}', '{bairro}', '{ultima_compra}', '{valor}', '{dias}'].map(v => `<button type="button" data-action="var" data-v="${v}" data-target="camp">${v}</button>`).join('')}</div></div>
+    <div class="full"><div class="phone"><small>Prévia</small><div class="bubble" id="camp-preview">Digite a mensagem…</div></div></div>
+    <p class="err full" id="f-err"></p>
+    <div class="m-foot full" style="margin:0"><button type="button" class="btn" data-action="close">Cancelar</button><button class="btn flame">Iniciar disparo</button></div></form>`, true);
+  const form = $('#f-camp');
+  const upd = () => {
+    const a = audiences().find(x => x.key === form.aud.value);
+    $('#aud-count').innerHTML = `<b>${a.ids.length} clientes</b> vão receber (quem não aceita mensagens fica de fora).`;
+    const sample = clients.find(c => c.id === a.ids[0]);
+    $('#camp-preview').innerHTML = form.msg.value.trim() ? fmtWA(fillMsg(form.msg.value, sample)) : 'Digite a mensagem…';
+  };
+  form.aud.onchange = upd; form.msg.oninput = upd; upd();
+  form.onsubmit = e => {
+    e.preventDefault();
+    const a = audiences().find(x => x.key === form.aud.value);
+    if (!a.ids.length) return ($('#f-err').textContent = 'Esse público não tem clientes aptos a receber.');
+    const iv = form.interval.value.split(',').map(Number);
+    campaigns.unshift({ id: nextCampaignId++, type: form.type.value, name: form.name.value.trim(), status: 'Processando', interval: iv, created: TODAY, dest: a.ids.length, enviados: 0, entregues: 0, lidos: 0, respondidos: 0, msg: form.msg.value, recipients: a.ids.slice(0, 40) });
+    const cname = form.name.value.trim();
+    a.ids.forEach(id => {
+      const cl = clients.find(x => x.id === id), k = cl.contact;
+      const open = k && !k.closed && lastBuy(cl) < k.date;
+      cl.contact = { date: TODAY, kind: 'Campanha: ' + cname, replied: false, tries: open ? k.tries + 1 : 1, closed: false };
+    });
+    state.sel.clear(); closeModal(); toast('Campanha iniciada'); go('campaigns');
+  };
+}
+
+/* ---- histórico de mensagens ---- */
+function openHistory(id) {
+  const c = campaigns.find(x => x.id === id);
+  const st = ['Respondeu', 'Lido', 'Entregue', 'Enviado'];
+  const rows = c.recipients.slice(0, Math.max(0, Math.min(15, c.enviados))).map((cid, i) => {
+    const cl = clients.find(x => x.id === cid); if (!cl) return '';
+    const r = mulberry32(c.id * 1000 + cid)();
+    const s = r < 0.25 ? 0 : r < 0.6 ? 1 : r < 0.95 ? 2 : 3;
+    return `<tr><td class="name">${esc(cl.name)}</td><td>${fmtPhone(cl.phone)}</td><td>${esc(cl.bairro)}</td><td><span class="badge ${s === 0 ? 'green' : s === 1 ? 'blue' : ''}">${st[s]}</span></td></tr>`;
+  }).join('');
+  openModal(`Histórico · ${esc(c.name)}`, `<p class="sub" style="margin-bottom:12px">Amostra dos primeiros envios.</p>
+    ${c.type === 'auto' ? `<div class="phone" style="margin-bottom:14px"><small>Mensagem</small><div class="bubble">${fmtWA(fillMsg(state.auto.msg))}</div></div>` : c.msg ? `<div class="phone" style="margin-bottom:14px"><small>Mensagem</small><div class="bubble">${fmtWA(fillMsg(c.msg))}</div></div>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>Cliente</th><th>Telefone</th><th>Bairro</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="empty">Nenhum envio ainda.</td></tr>'}</tbody></table></div>`, true);
+}
+function openInterval(id) {
+  const c = campaigns.find(x => x.id === id);
+  openModal('Alterar intervalo', `<label class="f"><span>Intervalo entre envios</span><select id="iv">${[[15, 30], [30, 60], [60, 120]].map(([a, b]) => `<option value="${a},${b}" ${c.interval[0] === a ? 'selected' : ''}>${a} a ${b} segundos</option>`).join('')}</select></label>
+    <p class="sub" style="margin-top:10px">Intervalos maiores deixam o envio mais lento e mais seguro para o número.</p>
+    <div class="m-foot"><button class="btn" data-action="close">Cancelar</button><button class="btn primary" data-action="save-interval" data-id="${id}">Salvar</button></div>`);
+}
+
+/* =====================================================================
+   Ações (delegação de eventos)
+   ===================================================================== */
+const actions = {
+  nav: el => go(el.dataset.view),
+  close: closeModal,
+  refresh: () => { render(); toast('Dados atualizados'); },
+  logout: () => toast('Protótipo demonstrativo: sem login.'),
+  'go-filter': el => { state.filters = { ...defaultFilters(), situacao: el.dataset.v }; state.page = 1; go('clients'); },
+  'filter-bairro': el => { state.filters = { ...defaultFilters(), bairro: el.dataset.v }; state.page = 1; go('clients'); },
+  detail: el => openDetail(+el.dataset.id),
+  'toggle-row': (el, e) => { e.stopPropagation(); el.checked ? state.sel.add(+el.dataset.id) : state.sel.delete(+el.dataset.id); refreshResults(); },
+  'toggle-page': el => {
+    const list = applyFilters(state.filters).slice((state.page - 1) * PAGE, state.page * PAGE);
+    list.forEach(c => (el.checked ? state.sel.add(c.id) : state.sel.delete(c.id))); refreshResults();
+  },
+  'select-all': () => { applyFilters(state.filters).forEach(c => state.sel.add(c.id)); refreshResults(); },
+  clear: () => { state.filters = defaultFilters(); state.sel.clear(); state.page = 1; render(); },
+  page: el => { state.page += +el.dataset.d; refreshResults(); },
+  'sales-page': el => { state.salesPage += +el.dataset.d; render(); },
+  'new-client': openNewClient,
+  import: () => go('import'),
+  'pick-sample': () => handleFile(new File([sampleCSV()], 'exemplo-clientes.csv', { type: 'text/csv' })),
+  'cancel-import': () => { state.pending = null; render(); },
+  'confirm-import': () => { const r = commitRows(state.pending); state.pending = null; render(); toast(`${r.ok} clientes importados${r.bad ? ` · ${r.bad} com erro (veja em Erros de Cadastro)` : ''}`); },
+  template: () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'modelo-clientes-chapada-gas.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  'save-segment': () => {
+    openModal('Salvar segmento', `<label class="f"><span>Nome do segmento</span><input type="text" id="seg-name" placeholder="Ex.: Vila Nova com gás acabando"></label>
+      <p class="sub" style="margin-top:10px">${applyFilters(state.filters).length} clientes nos filtros atuais. O segmento se atualiza sozinho.</p>
+      <div class="m-foot"><button class="btn" data-action="close">Cancelar</button><button class="btn primary" data-action="do-save-segment">Salvar</button></div>`);
+    setTimeout(() => $('#seg-name')?.focus(), 50);
+  },
+  'do-save-segment': () => {
+    const name = $('#seg-name').value.trim(); if (!name) return $('#seg-name').focus();
+    state.customSegments.push({ id: 'u' + Date.now(), name, custom: true, f: { ...state.filters } });
+    closeModal(); toast('Segmento salvo em Segmentações');
+  },
+  'seg-view': el => { state.filters = { ...defaultFilters(), ...allSegments().find(s => s.id === el.dataset.id).f }; state.page = 1; go('clients'); },
+  'seg-campaign': el => openNewCampaign(el.dataset.id),
+  'seg-delete': el => { state.customSegments = state.customSegments.filter(s => s.id !== el.dataset.id); render(); },
+  'mesa-view': () => { state.filters = { ...defaultFilters(), situacao: 'mesa' }; state.page = 1; go('clients'); },
+  'recontact-all': () => openNewCampaign('recontato', { name: 'Recontato · leads sem resposta', type: 'recontato', msg: state.recontact.msg }),
+  'recontact-now': el => {
+    const c = clients.find(x => x.id === +el.dataset.id);
+    c.contact = { ...c.contact, date: TODAY, replied: false, tries: c.contact.tries + 1 };
+    closeModal(); render(); toast(`Recontato enviado para ${c.name.split(' ')[0]} (simulação)`);
+  },
+  'close-lead': el => { clients.find(x => x.id === +el.dataset.id).contact.closed = true; closeModal(); render(); toast('Lead descartado da lista'); },
+  'campaign-from-sel': () => openNewCampaign('sel'),
+  'new-campaign': () => openNewCampaign(),
+  'new-sale': el => { if (el.dataset.id) closeModal(); openNewSale(el.dataset.id ? +el.dataset.id : null); },
+  var: el => {
+    const ta = el.dataset.target === 'auto' ? $('[data-auto=msg]') : el.dataset.target === 'rc' ? $('[data-rc=msg]') : $('#f-camp textarea');
+    const s = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, s) + el.dataset.v + ta.value.slice(ta.selectionEnd ?? s);
+    ta.focus(); ta.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  history: el => openHistory(+el.dataset.id),
+  interval: el => openInterval(+el.dataset.id),
+  'save-interval': el => { const c = campaigns.find(x => x.id === +el.dataset.id); c.interval = $('#iv').value.split(',').map(Number); closeModal(); render(); toast('Intervalo atualizado'); },
+  pause: el => { campaigns.find(x => x.id === +el.dataset.id).status = 'Pausada'; render(); },
+  resume: el => { campaigns.find(x => x.id === +el.dataset.id).status = 'Processando'; render(); },
+  cancel: el => { campaigns.find(x => x.id === +el.dataset.id).status = 'Cancelada'; render(); toast('Campanha cancelada'); },
+  'delete-campaign': el => {
+    openModal('Excluir campanha?', `<p>Essa ação remove a campanha e o histórico dela. As vendas registradas continuam, como “pedido direto”.</p>
+      <div class="m-foot"><button class="btn" data-action="close">Voltar</button><button class="btn danger" data-action="do-delete-campaign" data-id="${el.dataset.id}">Excluir</button></div>`);
+  },
+  'do-delete-campaign': el => {
+    const id = +el.dataset.id;
+    sales.forEach(s => { if (s.campaignId === id) s.campaignId = null; });
+    campaigns.splice(campaigns.findIndex(c => c.id === id), 1); closeModal(); render(); toast('Campanha excluída');
+  },
+  'mark-contacted': el => { clients.find(c => c.id === +el.dataset.id).contacted = true; closeModal(); render(); toast('Marcado como contatado'); },
+  'send-now': el => { const c = clients.find(x => x.id === +el.dataset.id); closeModal(); toast(`Lembrete enviado para ${c.name.split(' ')[0]} (simulação)`); },
+  'fix-error': el => {
+    const id = +el.dataset.id, e = errors.find(x => x.id === id);
+    const phone = normalizePhone($(`[data-err-phone="${id}"]`).value), date = parseDate($(`[data-err-date="${id}"]`).value);
+    if (!phone) return ($('#err-msg').textContent = 'Informe um telefone válido com DDD.');
+    if (!date) return ($('#err-msg').textContent = 'Informe a data da compra.');
+    if (clients.some(c => c.phone === phone)) return ($('#err-msg').textContent = 'Esse telefone já está cadastrado.');
+    clients.unshift(makeClient({ name: e.name, phone, bairro: e.bairro, product: 'P13', history: [date], value: PRODUCTS.P13.price }));
+    errors.splice(errors.indexOf(e), 1); render(); toast('Cadastro corrigido e adicionado à base');
+  },
+  'drop-error': el => { errors.splice(errors.findIndex(e => e.id === +el.dataset.id), 1); render(); },
+  'wa-connect': () => { state.wa.qr = true; render(); },
+  'wa-cancel': () => { state.wa.qr = false; render(); },
+  'wa-confirm': () => { state.wa = { connected: true, qr: false }; render(); toast('WhatsApp conectado'); },
+  'wa-disconnect': () => { state.wa = { connected: false, qr: false }; render(); },
+};
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  if (el.tagName === 'INPUT' && el.type === 'checkbox') return;   // tratado em "change"
+  if (e.target.closest('input[type=checkbox]')) return;
+  actions[el.dataset.action]?.(el, e);
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.matches('input[type=checkbox][data-action]')) { actions[el.dataset.action](el, e); return; }
+  if (el.matches('[data-filter]')) { state.filters[el.dataset.filter] = el.value; state.page = 1; refreshResults(); }
+  if (el.matches('[data-sales-filter]')) { state.salesCampaign = el.value; state.salesPage = 1; render(); }
+  if (el.matches('[data-rc]') && el.dataset.rc !== 'msg') {
+    const k = el.dataset.rc;
+    state.recontact[k] = k === 'enabled' ? el.checked : ['afterDays', 'maxTries'].includes(k) ? +el.value : el.value;
+    render(); toast(k === 'enabled' ? (el.checked ? 'Recontato automático ligado' : 'Recontato automático desligado') : 'Configuração salva');
+  }
+  if (el.matches('[data-auto]') && el.dataset.auto !== 'msg') {
+    const k = el.dataset.auto;
+    state.auto[k] = k === 'enabled' ? el.checked : k === 'days' ? +el.value : el.value;
+    render(); toast(k === 'enabled' ? (el.checked ? 'Lembrete automático ligado' : 'Lembrete automático desligado') : 'Configuração salva');
+  }
+});
+document.addEventListener('change', e => {
+  if (e.target.matches('#csv-file') && e.target.files[0]) handleFile(e.target.files[0]);
+});
+['dragover', 'dragleave', 'drop'].forEach(t => document.addEventListener(t, e => {
+  const z = e.target.closest?.('.dropzone'); if (!z) return;
+  e.preventDefault();
+  z.classList.toggle('drag', t === 'dragover');
+  if (t === 'drop' && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+}));
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.matches('[data-rc="msg"]')) {
+    state.recontact.msg = el.value;
+    $('#rc-preview').innerHTML = fmtWA(fillMsg(el.value, clients.find(c => mesaInfo(c)?.due) || clients.find(c => mesaInfo(c))));
+  }
+  if (el.matches('[data-filter="q"]')) { state.filters.q = el.value; state.page = 1; refreshResults(); }
+  if (el.matches('[data-auto="msg"]')) {
+    state.auto.msg = el.value;
+    const sample = clients.find(c => matchSituacao(c, 'auto'));
+    $('#auto-preview').innerHTML = fmtWA(fillMsg(el.value, sample));
+  }
+});
+
+/* Simulação de envio em andamento */
+setInterval(() => {
+  let finished = false;
+  campaigns.filter(c => c.status === 'Processando' && c.type !== 'auto').forEach(c => {
+    c.enviados = Math.min(c.dest, c.enviados + 1 + Math.floor(Math.random() * 3));
+    c.entregues = Math.floor(c.enviados * 0.96); c.lidos = Math.floor(c.entregues * 0.78); c.respondidos = Math.floor(c.lidos * 0.3);
+    if (c.enviados >= c.dest) { c.status = 'Concluída'; finished = true; }
+    if (state.view === 'campaigns') {
+      ['enviados', 'entregues', 'lidos', 'respondidos'].forEach(k => { const n = $(`[data-c="${c.id}"][data-k="${k}"]`); if (n) n.textContent = c[k]; });
+      const bar = $(`[data-c="${c.id}"][data-k="bar"]`); if (bar) bar.style.width = pct(c.enviados, c.dest) + '%';
+    }
+  });
+  if (finished && state.view === 'campaigns' && !modalEl.open) render();
+}, 1400);
+
+render();
