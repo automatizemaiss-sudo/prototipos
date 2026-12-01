@@ -172,6 +172,36 @@ campaigns.forEach(c => {
 });
 let nextCampaignId = 5;
 
+/* Conversas do WhatsApp (simulado): números novos e quem falou hoje. */
+let nextContactId = 1, nextChatId = 1;
+const contacts = [];
+const todayChats = [];
+(function seedInbox() {
+  const r = mulberry32(2026);
+  const hhmm = () => `${String(8 + Math.floor(r() * 9)).padStart(2, '0')}:${String(Math.floor(r() * 60)).padStart(2, '0')}`;
+  const people = ['Rita', 'Carlos ✌️', 'Gás Jardim', 'Ana P.', 'Seu Nelson', 'Fernanda', 'Edu', 'Dona Marlene'];
+  const firstMsg = ['Boa tarde, vocês entregam gás?', 'Quanto está o botijão?', 'Pode trazer um P13 hoje?', 'Oi, tem gás aí?', 'Preciso de um botijão pra amanhã', 'Entregam no meu bairro?', 'Bom dia! Quero pedir um gás', 'Qual o valor da entrega?'];
+  people.forEach((name, i) => contacts.push({
+    id: nextContactId++, name, phone: '5542' + '9' + String(10000000 + Math.floor(r() * 89999999)),
+    since: addDays(TODAY, i < 3 ? 0 : -(1 + (i % 3))), time: hhmm(), snippet: firstMsg[i],
+    bairro: i === 1 || i === 5 ? BAIRROS[1 + i % 3] : '', product: 'P13', welcomed: i >= 3,
+  }));
+  const replies = ['SIM, pode trazer', 'Pode mandar um hoje!', 'Quero sim, obrigado', 'Manda um P13 aí', 'Tem pra agora?', 'Fechado, pode vir', 'Preciso de um gás pra hoje'];
+  const open = clients.filter(c => c.contact && !c.contact.closed && lastBuy(c) < c.contact.date && c.optIn).slice(0, 2);
+  const near = clients.filter(c => c.optIn && !open.includes(c) && sinceLast(c) >= 5 && daysLeft(c) >= -4 && daysLeft(c) <= 6).slice(0, 5);
+  [...open, ...near].forEach((c, i) => todayChats.push({ id: nextChatId++, clientId: c.id, contactId: null, time: hhmm(), snippet: replies[i % replies.length], product: c.product, value: c.value }));
+  contacts.slice(0, 3).forEach(ct => todayChats.push({ id: nextChatId++, clientId: null, contactId: ct.id, time: ct.time, snippet: ct.snippet, product: 'P13', value: PRODUCTS.P13.price }));
+  todayChats.sort((a, b) => b.time.localeCompare(a.time));
+})();
+const clientOf = ch => clients.find(c => c.id === ch.clientId);
+const contactOf = ch => contacts.find(c => c.id === ch.contactId);
+function originOf(c) {
+  const k = c?.contact;
+  if (!k || k.closed || lastBuy(c) >= k.date) return null;
+  if (k.kind === 'Lembrete automático') return campaigns.find(x => x.type === 'auto') || null;
+  return campaigns.find(x => k.kind === 'Campanha: ' + x.name) || null;
+}
+
 
 /* =====================================================================
    Estado
@@ -188,6 +218,8 @@ const state = {
   auto: { enabled: true, days: 3, hour: '09:00', msg: AUTO_MSG },
   wa: { connected: true, qr: false },
   pending: null,
+  sdSel: new Set(),
+  welcomeMsg: 'Olá! Aqui é da *Chapada Gás* 🔥 Recebemos sua mensagem. Para entregar mais rápido, qual é o seu bairro?',
   sort: { key: 'last', dir: 'desc' },
   salesSort: { key: 'date', dir: 'desc' },
   recontact: { enabled: true, afterDays: 2, maxTries: 3, hour: '10:00', msg: 'Oi, {nome}! Passando para saber se você ainda precisa de gás por aí 😊\nPosso levar um botijão hoje no {bairro}? É só responder *SIM*.' },
@@ -270,12 +302,16 @@ const ICONS = {
   sync: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  check: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
 };
 const icon = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
 
 const VIEWS = {
   overview: { label: 'Visão Geral', icon: 'grid', title: 'Visão Geral', sub: 'Sua base, seus clientes e o próximo botijão de cada um em um só lugar.' },
+  daily: { label: 'Vendas do dia', icon: 'check', title: 'Vendas do dia', sub: 'Quem conversou hoje no WhatsApp. Marque quem comprou e confirme: o ciclo de cada cliente se atualiza sozinho.' },
+  newcontacts: { label: 'Novos contatos', icon: 'inbox', title: 'Novos contatos', sub: 'Números que chamaram no WhatsApp e entraram sozinhos. Falta só completar bairro e produto.' },
   clients: { label: 'Clientes', icon: 'users', title: 'Clientes', sub: 'Todos os clientes com histórico de compras e previsão de quando o gás vai acabar.' },
   import: { label: 'Importar planilha', icon: 'upload', title: 'Importar planilha', sub: 'Traga sua base de clientes de uma planilha e comece a calcular o ciclo de cada um.' },
   segments: { label: 'Segmentações', icon: 'filter', title: 'Segmentações', sub: 'Públicos prontos e salvos para disparar no momento certo.' },
@@ -284,9 +320,14 @@ const VIEWS = {
   whatsapp: { label: 'Conexão WhatsApp', icon: 'sync', title: 'Conexão WhatsApp', sub: 'O número que dispara as mensagens para os seus clientes.' },
 };
 
+function navBadge(k) {
+  const n = k === 'daily' ? todayChats.length : k === 'newcontacts' ? contacts.filter(c => !c.bairro).length : 0;
+  return n ? `<em class="count">${n}</em>` : '';
+}
+
 function renderChrome() {
   $('#nav').innerHTML = Object.entries(VIEWS).map(([k, v]) =>
-    `<button data-action="nav" data-view="${k}" class="${state.view === k ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span></button>`).join('');
+    `<button data-action="nav" data-view="${k}" class="${state.view === k ? 'active' : ''}">${icon(v.icon)}<span>${v.label}</span>${navBadge(k)}</button>`).join('');
   const v = VIEWS[state.view];
   $('#title').textContent = v.title;
   $('#subtitle').textContent = v.sub;
@@ -350,7 +391,12 @@ function viewOverview() {
   const hot = mesa.filter(x => x.m.replied), cold = mesa.filter(x => !x.m.replied), dueL = mesa.filter(x => x.m.due), spent = mesa.filter(x => x.m.exhausted);
   const top = mesa.slice().sort((a, b) => (b.m.replied - a.m.replied) || b.c.value - a.c.value || b.m.silent - a.m.silent).slice(0, 5);
 
+  const incomplete = contacts.filter(c => !c.bairro).length;
+  const banner = todayChats.length || incomplete ? `<div class="inbox-banner">
+      <div><b>${plural(todayChats.length, 'conversa de hoje aguarda', 'conversas de hoje aguardam')} confirmação</b><span> · ${plural(incomplete, 'novo contato', 'novos contatos')} para completar</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm primary" data-action="nav" data-view="daily">Confirmar vendas</button><button class="btn sm" data-action="nav" data-view="newcontacts">Ver novos contatos</button></div></div>` : '';
   return `<div class="stack">
+    ${banner}
     <div class="card">
       <h2>Retornos de hoje</h2>
       <p class="sub">Inclui clientes que passaram da data prevista · ${state.auto.enabled ? `aviso automático às ${state.auto.hour}` : 'aviso automático desligado'}</p>
@@ -661,6 +707,116 @@ function viewSales() {
 }
 
 /* =====================================================================
+   Novos contatos e Vendas do dia
+   ===================================================================== */
+const bairroOptions = sel => `<option value="">Escolher bairro…</option>${BAIRROS.map(b => `<option ${b === sel ? 'selected' : ''}>${b}</option>`).join('')}`;
+const productOptions = sel => Object.entries(PRODUCTS).map(([k, p]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${p.short} · ${p.label.match(/\((.*)\)/)[1]}</option>`).join('');
+
+function viewNewContacts() {
+  const list = contacts.slice().sort((a, b) => (!!a.bairro - !!b.bairro) || b.since - a.since);
+  const missing = contacts.filter(c => !c.bairro).length, notWelcomed = contacts.filter(c => !c.welcomed).length;
+  return `<div class="stack">
+    <div class="notice">O sistema guarda o telefone e a primeira mensagem de quem chama no WhatsApp. Aqui você só completa o bairro e o produto. Quem comprar vira cliente em <b>Vendas do dia</b>.</div>
+    <div class="kpis">
+      <div class="kpi"><span>Novos contatos</span><strong>${contacts.length}</strong></div>
+      <div class="kpi"><span>Faltam completar</span><strong>${missing}</strong><small>sem bairro</small></div>
+      <div class="kpi"><span>Boas-vindas enviadas</span><strong>${contacts.length - notWelcomed}</strong><small>${notWelcomed} ainda sem mensagem inicial</small></div>
+      <div class="kpi"><span>Chegaram hoje</span><strong>${contacts.filter(c => diffDays(c.since, TODAY) === 0).length}</strong></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><div><h2>Mensagem inicial</h2><p class="sub">Enviada uma vez para cada número novo. Use {nome} se quiser personalizar.</p></div>
+        <button class="btn flame" data-action="welcome" data-id="all" ${notWelcomed ? '' : 'disabled'}>Enviar para quem falta (${notWelcomed})</button></div>
+      <div class="auto-grid"><textarea data-welcome style="min-height:84px">${esc(state.welcomeMsg)}</textarea>
+        <div class="phone"><div class="bubble" id="welcome-preview">${fmtWA(fillMsg(state.welcomeMsg))}</div></div></div>
+    </div>
+    <div class="card">
+      <h2>Contatos que entraram pelo WhatsApp</h2>
+      <div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Contato</th><th>Chegou</th><th>Primeira mensagem</th><th>Bairro</th><th>Produto</th><th>Situação</th><th></th></tr></thead><tbody>
+        ${list.map(c => `<tr>
+          <td><input type="text" class="cell-in" data-ct="name" data-id="${c.id}" value="${esc(c.name)}" style="min-width:130px"><small>${fmtPhone(c.phone)}</small></td>
+          <td style="white-space:nowrap">${diffDays(c.since, TODAY) === 0 ? 'Hoje' : fmtDate(c.since)} · ${c.time}</td>
+          <td>“${esc(c.snippet)}”</td>
+          <td><select class="cell-in" data-ct="bairro" data-id="${c.id}">${bairroOptions(c.bairro)}</select></td>
+          <td><select class="cell-in" data-ct="product" data-id="${c.id}">${productOptions(c.product)}</select></td>
+          <td>${c.bairro ? '<span class="badge green">Completo</span>' : '<span class="badge amber">Falta bairro</span>'} ${c.welcomed ? '<span class="badge">Boas-vindas ok</span>' : ''}</td>
+          <td style="white-space:nowrap">${c.welcomed ? '' : `<button class="btn sm" data-action="welcome" data-id="${c.id}">Enviar boas-vindas</button> `}<button class="link danger" data-action="ignore-contact" data-id="${c.id}">Não é cliente</button></td></tr>`).join('')}
+      </tbody></table>${list.length ? '' : '<div class="empty">Nenhum contato novo. Tudo organizado. 🎉</div>'}</div>
+    </div>
+  </div>`;
+}
+
+const sdSummary = () => {
+  const rows = todayChats.filter(ch => state.sdSel.has(ch.id));
+  return { n: rows.length, total: rows.reduce((s, ch) => s + (+ch.value || 0), 0) };
+};
+function updateSD() {
+  const { n, total } = sdSummary(), b = $('#sd-confirm');
+  if (b) { b.disabled = !n; b.textContent = n ? `Confirmar ${plural(n, 'venda', 'vendas')} · ${brl(total)}` : 'Confirmar vendas'; }
+}
+
+function viewDaily() {
+  const doneToday = sales.filter(s => diffDays(s.date, TODAY) === 0);
+  const { n, total } = sdSummary();
+  return `<div class="stack">
+    <div class="notice">O sistema escuta as conversas do WhatsApp conectado e lista quem falou hoje. <b>Marque só quem comprou</b> e confirme. Nada é registrado sem a sua confirmação.</div>
+    <div class="kpis">
+      <div class="kpi"><span>Aguardando confirmação</span><strong>${todayChats.length}</strong><small>conversas de hoje</small></div>
+      <div class="kpi"><span>Vendas confirmadas hoje</span><strong>${doneToday.length}</strong></div>
+      <div class="kpi"><span>Receita de hoje</span><strong>${brl(doneToday.reduce((s, x) => s + x.value, 0))}</strong></div>
+      <div class="kpi"><span>Selecionadas agora</span><strong>${n}</strong><small>${brl(total)}</small></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><div><h2>Quem conversou hoje</h2><p class="sub">Produto e valor já vêm preenchidos pela última compra. Ajuste só se for diferente.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-action="sd-all" ${todayChats.length ? '' : 'disabled'}>Selecionar todos</button><button class="btn" data-action="sd-none">Limpar</button>
+          <button class="btn primary" id="sd-confirm" data-action="sd-confirm" ${n ? '' : 'disabled'}>${n ? `Confirmar ${plural(n, 'venda', 'vendas')} · ${brl(total)}` : 'Confirmar vendas'}</button></div></div>
+      <div class="table-wrap"><table><thead><tr><th></th><th>Contato</th><th>Última mensagem</th><th>Bairro</th><th>Produto</th><th>Valor (R$)</th><th>Origem</th><th></th></tr></thead><tbody>
+        ${todayChats.map(ch => {
+          const c = ch.clientId ? clientOf(ch) : null, ct = ch.contactId ? contactOf(ch) : null;
+          const origin = c ? originOf(c) : null;
+          const warn = ct && !ct.bairro && state.sdSel.has(ch.id);
+          return `<tr class="${warn ? 'warn' : ''}">
+            <td><input type="checkbox" data-action="sd-toggle" data-id="${ch.id}" ${state.sdSel.has(ch.id) ? 'checked' : ''} aria-label="Confirmar venda"></td>
+            <td class="name" style="color:var(--ink)">${esc((c || ct).name)} ${ct ? '<span class="badge blue">Novo</span>' : ''}<small>${fmtPhone((c || ct).phone)}</small></td>
+            <td style="white-space:nowrap"><b>${ch.time}</b><small>“${esc(ch.snippet)}”</small></td>
+            <td>${c ? esc(c.bairro) : `<select class="cell-in" data-sd="bairro" data-id="${ch.id}">${bairroOptions(ct.bairro)}</select>`}</td>
+            <td><select class="cell-in" data-sd="product" data-id="${ch.id}">${productOptions(ch.product)}</select></td>
+            <td><input type="number" step="0.01" class="cell-in" data-sd="value" data-id="${ch.id}" value="${ch.value}" style="width:92px"></td>
+            <td>${origin ? `<span class="badge green" title="Respondeu a esta mensagem">${esc(origin.name)}</span>` : '<span class="badge">Pedido direto</span>'}</td>
+            <td><button class="link danger" data-action="sd-dismiss" data-id="${ch.id}">Não comprou</button></td></tr>`;
+        }).join('')}
+      </tbody></table>${todayChats.length ? '' : '<div class="empty">Nada para confirmar agora. Novas conversas aparecem aqui. 🎉</div>'}</div>
+      <p class="err" id="sd-err"></p>
+    </div>
+  </div>`;
+}
+
+function confirmDaily() {
+  const rows = todayChats.filter(ch => state.sdSel.has(ch.id));
+  if (!rows.length) return;
+  const noBairro = rows.find(ch => ch.contactId && !contactOf(ch).bairro);
+  if (noBairro) { $('#sd-err').textContent = `Escolha o bairro de ${contactOf(noBairro).name} antes de confirmar.`; return; }
+  if (rows.some(ch => !(+ch.value > 0))) { $('#sd-err').textContent = 'Há uma venda sem valor. Confira a coluna Valor.'; return; }
+  let total = 0, novos = 0;
+  rows.forEach(ch => {
+    const value = +ch.value;
+    let c, origin = null;
+    if (ch.clientId) {
+      c = clientOf(ch); origin = originOf(c);
+      c.history.push(TODAY); c.history.sort((a, b) => a - b);
+      c.product = ch.product; c.value = value; c.orders++; c.contacted = false; c.contact = null;
+    } else {
+      const ct = contactOf(ch);
+      c = makeClient({ name: ct.name, phone: ct.phone, bairro: ct.bairro, product: ch.product, history: [TODAY], value, orders: 1 });
+      clients.unshift(c); contacts.splice(contacts.indexOf(ct), 1); novos++;
+    }
+    sales.unshift({ id: nextSaleId++, clientId: c.id, date: TODAY, product: ch.product, value, campaignId: origin ? origin.id : null });
+    todayChats.splice(todayChats.indexOf(ch), 1); state.sdSel.delete(ch.id); total += value;
+  });
+  render();
+  toast(`${plural(rows.length, 'venda confirmada', 'vendas confirmadas')} · ${brl(total)}${novos ? ` · ${plural(novos, 'novo cliente', 'novos clientes')}` : ''}`);
+}
+
+/* =====================================================================
    WhatsApp
    ===================================================================== */
 function qrSVG() {
@@ -700,7 +856,7 @@ function viewWhatsApp() {
    ===================================================================== */
 function render() {
   renderChrome();
-  const views = { overview: viewOverview, clients: viewClients, import: viewImport, segments: viewSegments, campaigns: viewCampaigns, sales: viewSales, whatsapp: viewWhatsApp };
+  const views = { overview: viewOverview, daily: viewDaily, newcontacts: viewNewContacts, clients: viewClients, import: viewImport, segments: viewSegments, campaigns: viewCampaigns, sales: viewSales, whatsapp: viewWhatsApp };
   $('#content').innerHTML = views[state.view]();
 }
 function go(view) { state.view = view; render(); window.scrollTo({ top: 0 }); }
@@ -943,6 +1099,11 @@ function openNewSale(clientId) {
 }
 
 /* ---- campanha nova ---- */
+function convRate() {
+  const dest = campaigns.reduce((s, c) => s + c.dest, 0), sold = campaigns.reduce((s, c) => s + salesOf(c.id).length, 0);
+  return dest ? sold / dest : 0;
+}
+
 function audiences() {
   const list = [];
   if (state.sel.size) list.push({ key: 'sel', label: `Clientes selecionados (${state.sel.size})`, ids: [...state.sel] });
@@ -950,7 +1111,10 @@ function audiences() {
   if (due.length) list.push({ key: 'recontato', label: `Leads sem resposta prontos para recontato (${due.length})`, ids: due });
   allSegments().forEach(s => list.push({ key: s.id, label: s.label || s.name, ids: applyFilters(s.f).map(c => c.id) }));
   list.push({ key: 'all', label: 'Toda a base', ids: clients.map(c => c.id) });
-  return list.map(a => ({ ...a, ids: a.ids.filter(id => clients.find(c => c.id === id)?.optIn) }));
+  return list.map(a => {
+    const ids = a.ids.filter(id => clients.find(c => c.id === id)?.optIn);
+    return { ...a, ids, total: ids.reduce((s, id) => s + clients.find(c => c.id === id).value, 0) };
+  });
 }
 function openNewCampaign(preKey, preset = {}) {
   const auds = audiences();
@@ -959,9 +1123,9 @@ function openNewCampaign(preKey, preset = {}) {
     <label class="f full"><span>Nome da campanha</span><input type="text" name="name" placeholder="Ex.: Promoção de Natal" value="${esc(preset.name || '')}" required></label>
     <div class="f full"><span style="display:block;margin-bottom:6px">Tipo</span><div class="radio-row">
       ${[['promo', 'Promoção'], ['sorteio', 'Sorteio'], ['aviso', 'Aviso / comunicado'], ['recontato', 'Recontato']].map(([v, l], i) => `<label><input type="radio" name="type" value="${v}" ${(preset.type ? preset.type === v : i === 0) ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
-    <label class="f"><span>Público</span><select name="aud">${auds.map(a => `<option value="${a.key}" ${a.key === key ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>
+    <label class="f"><span>Público</span><select name="aud">${auds.map(a => `<option value="${a.key}" ${a.key === key ? 'selected' : ''}>${esc(a.label)} · ${brl(a.total)}</option>`).join('')}</select></label>
     <label class="f"><span>Intervalo entre envios</span><select name="interval"><option value="15,30">15 a 30 segundos</option><option value="30,60">30 a 60 segundos</option><option value="60,120">1 a 2 minutos</option></select></label>
-    <p class="sub full" id="aud-count"></p>
+    <div class="aud-box full" id="aud-count"></div>
     <div class="full"><label class="f"><span>Mensagem</span><textarea name="msg" required placeholder="Olá, {nome}! ...">${esc(preset.msg || '')}</textarea></label>
       <div class="vars">${['{nome}', '{bairro}', '{ultima_compra}', '{valor}', '{dias}'].map(v => `<button type="button" data-action="var" data-v="${v}" data-target="camp">${v}</button>`).join('')}</div></div>
     <div class="full"><div class="phone"><small>Prévia</small><div class="bubble" id="camp-preview">Digite a mensagem…</div></div></div>
@@ -970,7 +1134,10 @@ function openNewCampaign(preKey, preset = {}) {
   const form = $('#f-camp');
   const upd = () => {
     const a = audiences().find(x => x.key === form.aud.value);
-    $('#aud-count').innerHTML = `<b>${a.ids.length} clientes</b> vão receber (quem não aceita mensagens fica de fora).`;
+    const rate = convRate();
+    $('#aud-count').innerHTML = `<div><b>${plural(a.ids.length, 'cliente', 'clientes')}</b> vão receber <span class="sub">(quem não aceita mensagens fica de fora)</span></div>
+      <div class="aud-money"><div><span>Potencial de venda</span><strong>${brl(a.total)}</strong><small>se todos comprarem, pelo último valor pago</small></div>
+      ${rate ? `<div><span>Estimativa realista</span><strong>${brl(a.total * rate)}</strong><small>com ${Math.round(rate * 100)}% de conversão das campanhas anteriores</small></div>` : ''}</div>`;
     const sample = clients.find(c => c.id === a.ids[0]);
     $('#camp-preview').innerHTML = form.msg.value.trim() ? fmtWA(fillMsg(form.msg.value, sample)) : 'Digite a mensagem…';
   };
@@ -1096,6 +1263,20 @@ const actions = {
   },
   'mark-contacted': el => { clients.find(c => c.id === +el.dataset.id).contacted = true; closeModal(); render(); toast('Marcado como contatado'); },
   'send-now': el => { const c = clients.find(x => x.id === +el.dataset.id); closeModal(); toast(`Lembrete enviado para ${c.name.split(' ')[0]} (simulação)`); },
+  'sd-toggle': el => { const id = +el.dataset.id; el.checked ? state.sdSel.add(id) : state.sdSel.delete(id); $('#sd-err').textContent = ''; updateSD(); },
+  'sd-all': () => { todayChats.forEach(ch => state.sdSel.add(ch.id)); render(); },
+  'sd-none': () => { state.sdSel.clear(); render(); },
+  'sd-dismiss': el => { const id = +el.dataset.id; todayChats.splice(todayChats.findIndex(ch => ch.id === id), 1); state.sdSel.delete(id); render(); toast('Conversa tirada da lista'); },
+  'sd-confirm': () => confirmDaily(),
+  welcome: el => {
+    const list = el.dataset.id === 'all' ? contacts.filter(c => !c.welcomed) : contacts.filter(c => c.id === +el.dataset.id);
+    list.forEach(c => (c.welcomed = true)); render(); toast(`Boas-vindas enviadas para ${plural(list.length, 'contato', 'contatos')} (simulação)`);
+  },
+  'ignore-contact': el => {
+    const id = +el.dataset.id;
+    for (let i = todayChats.length - 1; i >= 0; i--) if (todayChats[i].contactId === id) { state.sdSel.delete(todayChats[i].id); todayChats.splice(i, 1); }
+    contacts.splice(contacts.findIndex(c => c.id === id), 1); render(); toast('Contato removido da lista');
+  },
   'wa-connect': () => { state.wa.qr = true; render(); },
   'wa-cancel': () => { state.wa.qr = false; render(); },
   'wa-confirm': () => { state.wa = { connected: true, qr: false }; render(); toast('WhatsApp conectado'); },
@@ -1117,6 +1298,18 @@ document.addEventListener('change', e => {
     ['diasDe', 'diasAte'].includes(el.dataset.filter) ? render() : refreshResults();
   }
   if (el.matches('[data-sales-filter]')) { state.salesCampaign = el.value; state.salesPage = 1; render(); }
+  if (el.matches('[data-ct]')) {
+    const ct = contacts.find(c => c.id === +el.dataset.id), k = el.dataset.ct;
+    ct[k] = el.value;
+    if (k === 'product') todayChats.filter(ch => ch.contactId === ct.id).forEach(ch => { ch.product = el.value; ch.value = PRODUCTS[el.value].price; });
+    if (k !== 'name') render();
+  }
+  if (el.matches('[data-sd]')) {
+    const ch = todayChats.find(x => x.id === +el.dataset.id), k = el.dataset.sd;
+    if (k === 'bairro') { contactOf(ch).bairro = el.value; $('#sd-err').textContent = ''; render(); }
+    else if (k === 'product') { ch.product = el.value; ch.value = PRODUCTS[el.value].price; if (ch.contactId) contactOf(ch).product = el.value; render(); }
+    else if (k === 'value') { ch.value = el.value; updateSD(); }
+  }
   if (el.matches('[data-rc]') && el.dataset.rc !== 'msg') {
     const k = el.dataset.rc;
     state.recontact[k] = k === 'enabled' ? el.checked : ['afterDays', 'maxTries'].includes(k) ? +el.value : el.value;
@@ -1139,6 +1332,7 @@ document.addEventListener('change', e => {
 }));
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.matches('[data-welcome]')) { state.welcomeMsg = el.value; $('#welcome-preview').innerHTML = fmtWA(fillMsg(el.value)); }
   if (el.matches('[data-rc="msg"]')) {
     state.recontact.msg = el.value;
     $('#rc-preview').innerHTML = fmtWA(fillMsg(el.value, clients.find(c => mesaInfo(c)?.due) || clients.find(c => mesaInfo(c))));

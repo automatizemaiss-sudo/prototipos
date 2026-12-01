@@ -18,6 +18,8 @@ Abra http://localhost:8123 (ou abra o `index.html` direto no navegador).
 - **Dinheiro na mesa**: leads que receberam mensagem, pararam de responder e não compraram. Aparecem em "Retornos de hoje" e num bloco próprio com o valor parado, com botão para recontatar.
 - **Recontato automático**: após X dias sem resposta, reenvia até o máximo de mensagens definido; quem compra sai da lista, quem esgota as tentativas fica marcado.
 - **Campanhas manuais** (promoção, sorteio, aviso) para segmentos ou clientes selecionados, com intervalo aleatório entre envios.
+- **Novos contatos**: números que chamam no WhatsApp entram sozinhos; a equipe só completa bairro e produto. O sistema também envia a mensagem inicial.
+- **Vendas do dia**: lista quem conversou hoje; a equipe marca quem comprou e confirma em lote, e o ciclo de cada cliente é recalculado.
 - **Vendas** vinculadas à campanha de origem.
 - **Importação de planilha** (Excel ou CSV, com pré-visualização e modelo para baixar; aceita histórico de compras antigas).
 
