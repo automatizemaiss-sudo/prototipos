@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ótica Exemplo — Disparos e relacionamento</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f726b'/%3E%3Ccircle cx='21' cy='34' r='9' fill='none' stroke='white' stroke-width='5'/%3E%3Ccircle cx='43' cy='34' r='9' fill='none' stroke='white' stroke-width='5'/%3E%3Cpath d='M30 33h4' stroke='white' stroke-width='5'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 84 84" aria-hidden="true"><rect width="84" height="84" rx="18" fill="#2f726b"/><circle cx="27" cy="44" r="12" fill="none" stroke="#fff" stroke-width="5.5"/><circle cx="57" cy="44" r="12" fill="none" stroke="#fff" stroke-width="5.5"/><path d="M39 42.5h6" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/><path d="M15 40 11 30M69 40l4-10" stroke="#7fd1c3" stroke-width="4" stroke-linecap="round"/></svg>
+      <div>
+        <div class="brand-name">Ótica Exemplo</div>
+        <div class="brand-tag">CLIENTE DE VOLTA NA HORA CERTA</div>
+      </div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="aside-bottom">
+      <div class="wa-pill" id="wa-pill"></div>
+      <div class="demo-note">Protótipo demonstrativo<br>Dados fictícios · sem integrações</div>
+      <button class="logout" data-action="logout"></button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="page-head">
+      <div>
+        <span class="eyebrow">ÓTICA EXEMPLO · DISPAROS</span>
+        <h1 id="title"></h1>
+        <p id="subtitle"></p>
+      </div>
+      <button class="btn" data-action="refresh" id="refresh"></button>
+    </div>
+    <section id="content"></section>
+  </main>
+
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
