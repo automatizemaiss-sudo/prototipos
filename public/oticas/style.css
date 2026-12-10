@@ -171,8 +171,6 @@ dialog::backdrop { background: #0f1a1866; }
 
 /* ---------- rodapé ---------- */
 .foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; padding-top: 30px; padding-bottom: 40px; font-size: 13px; color: var(--muted); }
-.switch { display: flex; align-items: center; gap: 8px; }
-.switch select { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 4px 8px; font-size: 13px; color: var(--ink-2); }
 
 /* ---------- responsivo ---------- */
 @media (max-width: 1000px) {

@@ -64,52 +64,25 @@ const ICONS = {
 };
 
 /* =====================================================================
-   Óticas (dados reais das demos no Supabase: nome, lojas, horário)
+   Ótica da demonstração
    ===================================================================== */
 // horas: [domingo, segunda..sexta, sábado] em intervalos [abre, fecha]
 const H = (wk, sat = [], sun = []) => [sun, wk, wk, wk, wk, wk, sat];
-const PADRAO_ARM = 'de R$ 150 a R$ 1.200';
-
-const OTICAS = {
-  exemplo: { nome: 'Ótica Exemplo', lojas: ['Centro'], horas: H([[9, 18]], [[9, 12]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 12h', end: 'Centro, Ponta Grossa', vol: 17, exame: true },
-  benocle: { nome: 'Benocle Ótica', lojas: ['Open Mall Vila Estrela'], horas: H([[9, 18.5]], [[9, 13]]), horario: 'de segunda a sexta, das 9h às 18h30, e sábado, das 9h às 13h', end: 'Open Mall Vila Estrela, R. Balduíno Taques, 501, loja 2', vol: 12 },
-  carol: { nome: 'Óticas Carol', lojas: ['Shopping Palladium'], horas: H([[10, 22]], [[10, 22]], [[10, 20]]), horario: 'de segunda a sábado, das 10h às 22h, e domingo, das 10h às 20h', end: 'Shopping Palladium, loja 72', vol: 14, contato: true },
-  clinicadosoculos: { nome: 'Clínica dos Óculos', lojas: ['Centro'], horas: H([[8.5, 18]]), horario: 'de segunda a sexta, das 8h30 às 18h', end: 'R. Balduíno Taques, 695 - Centro', vol: 13 },
-  diniz: { nome: 'Óticas Diniz', lojas: ['Vicente Machado', 'Nova Rússia'], horas: H([[9, 19]], [[9, 17]]), horario: 'de segunda a sexta, das 9h às 19h, e sábado, das 9h às 17h', end: 'Av. Dr. Vicente Machado, 529 - Centro', vol: 18 },
-  dinizprime: { nome: 'Óticas Diniz Prime', lojas: ['Cel. Bittencourt', 'Shopping Palladium'], horas: H([[9, 19]], [[9, 17]]), horario: 'de segunda a sexta, das 9h às 19h, e sábado, das 9h às 17h', end: 'R. Cel. Bittencourt, 326 - Centro', vol: 22 },
-  gouveia: { nome: 'Ótica Gouveia', lojas: ['Calçadão', 'Vicente Machado'], horas: H([[9, 18]], [[9, 13]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 13h', end: 'R. Cel. Cláudio, 291 - Calçadão', vol: 17 },
-  ipanema: { nome: 'Óticas Ipanema', lojas: ['Uvaranas'], horas: H([[9, 18]], [[9, 18]], [[9, 13]]), horario: 'de segunda a sábado, das 9h às 18h, e domingo, das 9h às 13h', end: 'Av. Gen. Carlos Cavalcanti, 4028 - Uvaranas', vol: 14 },
-  irisverde: { nome: 'Ótica Íris Verde', lojas: ['Centro'], horas: H([[9, 18]], [[9, 13]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 13h', end: 'R. Cel. Dulcídio, 1244 - Centro', vol: 12 },
-  marion: { nome: 'Ótica Marion', lojas: ['Nova Rússia'], horas: H([[8.5, 11.5], [13, 18.25]], [[8.5, 12]]), horario: 'de segunda a sexta, das 8h30 às 11h30 e das 13h às 18h15, e sábado, das 8h30 às 12h', end: 'Av. Ernesto Vilela, 1012 - Nova Rússia', vol: 11 },
-  mercadao: { nome: 'Mercadão dos Óculos', lojas: ['Vicente Machado', 'Calçadão', 'Santa Casa'], horas: H([[9, 18.5]], [[9, 17]]), horario: 'de segunda a sexta, das 9h às 18h30, e sábado, das 9h às 17h', end: 'Av. Dr. Vicente Machado, 171 - Centro', vol: 28, exame: true },
-  miralens: { nome: 'Ótica Miralens', lojas: ['Centro'], horas: H([[9, 18]], [[9, 13]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 13h', end: 'R. Eng. Schamber, 927 - Centro', vol: 14, exame: true, contato: true },
-  mundodavisao: { nome: 'Ótica Mundo da Visão', lojas: ['Centro'], horas: H([[9, 18]], [[9, 12.5]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 12h30', end: 'R. Dr. Colares, 195, sala 01 - Centro', vol: 13 },
-  oculosmania: { nome: 'Óculos Mania', lojas: ['Centro'], horas: H([[9, 18]], [[9, 15]]), horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 15h', end: 'R. Fernandes Pinheiro, 260 - Centro', vol: 24, exame: true },
-  optiluz: { nome: 'Optiluz', lojas: ['Vicente Machado', 'Shopping Palladium'], horas: H([[9, 19]], [[9, 14]]), horario: 'de segunda a sexta, das 9h às 19h, e sábado, das 9h às 14h', end: 'Av. Dr. Vicente Machado, 532 - Centro', vol: 18 },
-  precisao: { nome: 'Óticas Precisão', lojas: ['Vicente Machado', 'Augusto Ribas', 'Uvaranas'], horas: H([[8, 18]], [[9, 12]]), horario: 'de segunda a sexta, das 8h às 18h, e sábado, das 9h às 12h', end: 'Av. Dr. Vicente Machado, 574 - Centro', vol: 24 },
-  prisma: { nome: 'Ótica Prisma', lojas: ['Centro', 'Oficinas', 'Uvaranas'], horas: H([[9, 18]]), horario: 'de segunda a sexta, das 9h às 18h', end: 'R. Balduíno Taques, 450 - Centro', vol: 23 },
-  provisao: { nome: 'Óticas Pró Visão', lojas: ['Centro'], horas: H([[8, 18]], [[9, 12]]), horario: 'de segunda a sexta, das 8h às 18h, e sábado, das 9h às 12h', end: 'R. Cel. Bittencourt, 350, loja 2 - Centro', vol: 13 },
-  supravisao: { nome: 'Óticas Supra Visão', lojas: ['Filial Centro', 'Matriz'], horas: H([[8, 18]], [[9, 12]]), horario: 'de segunda a sexta, das 8h às 18h, e sábado, das 9h às 12h', end: 'R. Cel. Bittencourt, 371 - Centro', vol: 16, exame: true, oftalmo: true },
-  viavisao: { nome: 'Ótica Via Visão', lojas: ['Shopping Palladium'], horas: H([[10, 22]], [[10, 22]], [[14, 20]]), horario: 'de segunda a sábado, das 10h às 22h, e domingo, das 14h às 20h', end: 'Shopping Palladium, loja 63', vol: 13 },
-  zeiss: { nome: 'Zeiss Vision Center Ponta Grossa', lojas: ['Estrela'], horas: H([[9, 19]], [[9, 14]]), horario: 'de segunda a sexta, das 9h às 19h, e sábado, das 9h às 14h', end: 'R. Prudente de Morais, 52 - Estrela', vol: 12, zeiss: true },
+const SLUG = 'exemplo';
+const O = {
+  nome: 'Ótica Exemplo',
+  lojas: ['Centro'],
+  horas: H([[9, 18]], [[9, 12]]),
+  horario: 'de segunda a sexta, das 9h às 18h, e sábado, das 9h às 12h',
+  end: 'Centro, Ponta Grossa',
+  vol: 18,
+  exame: true,
+  contato: true,
 };
+O.arm = [150, 1200];
+O.armTxt = 'de R$ 150 a R$ 1.200';
 
-const params = new URLSearchParams(location.search);
-let SLUG = norm(params.get('otica') || params.get('demo') || 'exemplo').replace(/^demo-/, '').replace(/[^a-z]/g, '');
-if (!OTICAS[SLUG]) SLUG = 'exemplo';
-const O = OTICAS[SLUG];
-O.arm = O.zeiss ? [300, 2500] : [150, 1200];
-O.armTxt = O.zeiss ? 'de R$ 300 a R$ 2.500, com armações ZEISS e de grife' : PADRAO_ARM;
-
-const LENTES = O.zeiss ? {
-  ar: { nome: 'Visão simples ZEISS com antirreflexo', curto: 'Simples · antirreflexo', preco: 590 },
-  azul: { nome: 'Visão simples ZEISS BlueGuard', curto: 'Simples · luz azul', preco: 790 },
-  foto: { nome: 'Visão simples ZEISS fotossensível', curto: 'Simples · fotossensível', preco: 1190 },
-  fina: { nome: 'Lente ZEISS mais fina, para grau alto', curto: 'Lente fina (grau alto)', preco: 990 },
-  me: { nome: 'Multifocal ZEISS linha de entrada', curto: 'Multifocal · entrada', preco: 1490 },
-  mi: { nome: 'Multifocal ZEISS intermediária', curto: 'Multifocal · intermediária', preco: 2490 },
-  mp: { nome: 'Multifocal ZEISS individualizada', curto: 'Multifocal · individualizada', preco: 3990 },
-} : {
+const LENTES = {
   ar: { nome: 'Visão simples com antirreflexo', curto: 'Simples · antirreflexo', preco: 290 },
   azul: { nome: 'Visão simples com filtro de luz azul', curto: 'Simples · luz azul', preco: 390 },
   foto: { nome: 'Visão simples fotossensível', curto: 'Simples · fotossensível', preco: 690 },
@@ -952,7 +925,6 @@ function renderShell() {
   $('#nav').innerHTML = Object.keys(PAGES).map(k => `<button data-page="${k}" class="${k === page ? 'active' : ''}">${ICONS[k]}${PAGES[k].title}</button>`).join('');
   $('#period').innerHTML = PERIODS.map(([k, l]) => `<button data-period="${k}" class="${k === period ? 'active' : ''}">${l}</button>`).join('');
   $('#foot-text').textContent = `Ana · IA de atendimento no WhatsApp da ${O.nome} · Demonstração com dados fictícios`;
-  $('#otica-select').innerHTML = Object.entries(OTICAS).sort((a, b) => a[1].nome.localeCompare(b[1].nome, 'pt-BR')).map(([k, o]) => `<option value="${k}" ${k === SLUG ? 'selected' : ''}>${esc(o.nome)}</option>`).join('');
 }
 function render() {
   redraw = null;
@@ -984,12 +956,6 @@ document.addEventListener('click', e => {
   else if (el.dataset.more === 'orc') { orcFilter.limit += 50; renderOrcamentos(); }
   else if (el.dataset.close != null) $('#modal').close();
   else if (el.dataset.id) openConv(el.dataset.id);
-});
-$('#otica-select').addEventListener('change', e => {
-  const u = new URL(location.href);
-  u.searchParams.set('otica', e.target.value);
-  u.searchParams.delete('demo');
-  location.href = u.toString();
 });
 addEventListener('hashchange', () => go(location.hash.slice(1)));
 
