@@ -101,11 +101,6 @@ h1 { font-size: 22px; font-weight: 600; letter-spacing: -.2px; }
 .hbar-track { height: 10px; background: var(--grid); border-radius: 4px; overflow: hidden; }
 .hbar-fill { height: 100%; background: var(--s-total); border-radius: 0 4px 4px 0; }
 
-.funnel { display: flex; flex-direction: column; gap: 10px; }
-.fstep { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; }
-.fstep .fbar { grid-column: 1 / -1; height: 26px; background: var(--grid); border-radius: 6px; overflow: hidden; }
-.fstep .fbar div { height: 100%; background: var(--s-total); border-radius: 0 6px 6px 0; }
-.fstep .fval { font-weight: 600; }
 .fnote { margin-top: 14px; padding: 12px 14px; background: var(--brand-soft); border-radius: 10px; font-size: 14px; color: var(--brand-dark); }
 
 /* ---------- tabelas ---------- */
@@ -199,6 +194,7 @@ dialog::backdrop { background: #0f1a1866; }
   .count-line { margin-left: 0; }
   .visit { grid-template-columns: 52px 1fr; }
   .visit > :last-child { grid-column: 2; }
+  .fu th, .fu td { padding-left: 4px; padding-right: 4px; }
   .hide-sm { display: none; }
   .show-sm { display: inline; }
 }

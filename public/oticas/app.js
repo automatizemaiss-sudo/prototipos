@@ -200,14 +200,23 @@ function genConv(r, t, idx) {
         : pick(r, ['Mais pra dirigir e no dia a dia', 'Uso o dia todo', 'Pra ver TV e dirigir']);
       c.armacao = Math.round((O.arm[0] + (O.arm[1] - O.arm[0]) * Math.pow(r(), 1.9)) / 10) * 10;
       c.valor = LENTES[c.lente].preco + c.armacao;
-      if (roll < 0.07) { c.final = 'transferido'; c.transf = 'Pediu condição de pagamento'; break; }
-      if (roll < 0.07 + 0.21 * boost && marcar(new Date(t.getTime() + 8 * 60000), false, 'Escolher armação e fechar o óculos')) break;
+      // etapa em que o cliente parou no 1º atendimento (sorteio à parte, estável por conversa)
+      const e = mulberry32(hashStr(c.id + 'etapa'))();
+      c.parou = e < 0.17 ? 'receita' : e < 0.25 ? 'uso' : null;
+      if (c.parou !== 'receita') c.receitaAt = new Date(t.getTime() + 4 * 60000);
+      if (!c.parou) c.orcAt = new Date(t.getTime() + 7 * 60000);
+      if (!c.parou && roll < 0.07) { c.final = 'transferido'; c.transf = 'Pediu condição de pagamento'; break; }
+      if (!c.parou && roll < 0.07 + 0.21 * boost && marcar(new Date(t.getTime() + 8 * 60000), false, 'Escolher armação e fechar o óculos')) break;
       c.fu = FU_DIAS.map(d => { const x = addDays(sod(t), d); x.setHours(10, Math.floor(r() * 50), 0, 0); return x; });
       for (let k = 0; k < 3; k++) {
         if (r() < 0.13 * boost) {
           c.respStep = k;
           c.respondedAt = new Date(c.fu[k].getTime() + (1 + r() * 5) * HOUR);
-          if (r() < 0.55) marcar(c.respondedAt, true, 'Escolher armação e fechar o óculos');
+          if (r() < 0.55 && marcar(c.respondedAt, true, 'Escolher armação e fechar o óculos')) {
+            // quem tinha parado antes do orçamento retoma, recebe o orçamento e marca
+            c.receitaAt = c.receitaAt || c.respondedAt;
+            c.orcAt = c.orcAt || c.respondedAt;
+          }
           break;
         }
       }
@@ -261,6 +270,9 @@ const CONVS = genAll();
 
 /* ---------- estado de cada conversa no momento atual ---------- */
 const hasVisit = c => !!c.visita && c.visita.createdAt <= NOW;
+const hasRx = c => !!c.receitaAt && c.receitaAt <= NOW;
+const hasOrc = c => !!c.orcAt && c.orcAt <= NOW;
+const veio = c => hasVisit(c) && c.visita.at <= NOW && c.visita.comparece;
 function statusOf(c) {
   if (hasVisit(c)) return 'visita';
   if (c.final) return c.final;
@@ -272,6 +284,24 @@ function statusOf(c) {
   return 'resolvido';
 }
 const fuSent = c => (c.fu ? c.fu.filter((d, k) => d <= NOW && (c.respStep == null || k <= c.respStep || c.respondedAt > NOW)).length : 0);
+const PARADAS = {
+  receita: 'Não mandou a foto da receita',
+  uso: 'Mandou a receita e não respondeu sobre o uso',
+  orcamento: 'Recebeu o orçamento e ficou de pensar',
+  respondeu: 'Respondeu ao follow-up, mas não marcou',
+  consultora: 'Foi para a consultora negociar pagamento',
+  faltou: 'Marcou a visita e não veio',
+};
+// onde está parado quem pediu orçamento (null = não está parado)
+function paradaDe(c) {
+  if (c.motivo !== 'orcamento') return null;
+  if (hasVisit(c)) return c.visita.at <= NOW && !c.visita.comparece ? 'faltou' : null;
+  const s = statusOf(c);
+  if (s === 'respondeu') return 'respondeu';
+  if (c.parou) return c.parou;
+  if (!hasOrc(c)) return null;
+  return s === 'transferido' ? 'consultora' : 'orcamento';
+}
 function visitStatus(v) {
   if (v.at > NOW) return v.at - NOW < 30 * HOUR && v.confirmada ? 'confirmada' : 'agendada';
   return v.comparece ? 'compareceu' : 'faltou';
@@ -306,17 +336,27 @@ function metrics(list) {
   m.fechadasVisita = list.filter(c => c.fechada && hasVisit(c)).length;
   m.visitas = list.filter(hasVisit).length;
   m.resp = list.length ? list.reduce((a, c) => a + c.resp1, 0) / list.length : 0;
-  const orc = list.filter(c => c.motivo === 'orcamento');
+  const pedidos = list.filter(c => c.motivo === 'orcamento');
+  const orc = pedidos.filter(hasOrc);
+  m.pedidos = pedidos.length;
+  m.receitas = pedidos.filter(hasRx).length;
+  m.pedVisita = pedidos.filter(hasVisit).length;
+  m.vieram = pedidos.filter(veio).length;
   m.orc = orc.length;
   m.valor = orc.reduce((a, c) => a + c.valor, 0);
   m.orcVisita = orc.filter(hasVisit).length;
   m.transf = list.filter(c => statusOf(c) === 'transferido').length;
   m.resolvidos = list.filter(c => statusOf(c) === 'resolvido').length;
-  const fuList = orc.filter(c => c.fu);
-  m.fuEntrou = fuList.length;
-  m.fuEnviado = fuList.filter(c => fuSent(c) > 0).length;
-  m.fuResp = fuList.filter(c => c.respondedAt && c.respondedAt <= NOW).length;
-  m.fuVisita = fuList.filter(c => hasVisit(c) && c.visita.fromFU).length;
+  const fuList = pedidos.filter(c => c.fu);
+  m.fuPassos = FU_DIAS.map((dias, k) => {
+    const resp = fuList.filter(c => c.respStep === k && c.respondedAt <= NOW);
+    return { dias, env: fuList.filter(c => fuSent(c) > k).length, resp: resp.length, vis: resp.filter(hasVisit).length };
+  });
+  m.fuEnviado = m.fuPassos[0].env;
+  m.fuResp = m.fuPassos.reduce((a, x) => a + x.resp, 0);
+  m.fuVisita = m.fuPassos.reduce((a, x) => a + x.vis, 0);
+  m.fuTaxa = m.fuEnviado ? (m.fuResp / m.fuEnviado) * 100 : null;
+  m.fuMedia = m.fuVisita ? m.fuPassos.reduce((a, x, k) => a + x.vis * (k + 1), 0) / m.fuVisita : null;
   m.pctFechada = m.n ? (m.fechadas / m.n) * 100 : 0;
   m.taxa = m.n ? (m.visitas / m.n) * 100 : 0;
   return m;
@@ -497,10 +537,10 @@ function renderPainel() {
       ${kpi('Tempo médio de 1ª resposta', `${fmtInt(m.resp)} s`, chip(m.resp, p.resp, { better: 'down' }))}
       ${kpi('Chegaram com a loja fechada', `${fmtInt(m.pctFechada)}%`, `${chip(m.pctFechada, p.pctFechada, { kind: 'pp', better: 'none' })}<span>${fmtInt(m.fechadas)} conversas</span>`)}
       ${kpi('Visitas e exames marcados', fmtInt(m.visitas), chip(m.visitas, p.visitas))}
-      ${kpi('Orçamentos pela receita', fmtInt(m.orc), `${chip(m.orc, p.orc)}<span>foto da receita lida pela Ana</span>`)}
       ${kpi('Taxa conversa → visita', `${fmt1(m.taxa)}%`, chip(m.taxa, p.taxa, { kind: 'pp' }))}
-      ${kpi('Valor em orçamentos', brlK(m.valor), `${chip(m.valor, p.valor)}<span>lente + armação estimada</span>`)}
-      ${kpi('Passadas para a consultora', fmtInt(m.transf), `${chip(m.transf, p.transf, { better: 'none' })}<span>${fmtInt(m.resolvidos)} resolvidas pela Ana</span>`)}
+      ${kpi('Valor em orçamentos', brlK(m.valor), `${chip(m.valor, p.valor)}<span>${fmtInt(m.orc)} orçamentos</span>`)}
+      ${kpi('Resposta aos follow-ups', m.fuTaxa == null ? '—' : `${fmtInt(m.fuTaxa)}%`, m.fuTaxa == null ? '<span>o 1º sai no dia seguinte</span>' : `${chip(m.fuTaxa, p.fuTaxa, { kind: 'pp' })}<span>${fmtInt(m.fuResp)} de ${fmtInt(m.fuEnviado)} clientes</span>`)}
+      ${kpi('Follow-ups até a visita', m.fuMedia == null ? '—' : fmt1(m.fuMedia), `${m.fuMedia == null ? '' : chip(m.fuMedia, p.fuMedia, { better: 'down' })}<span>${fmtInt(m.fuVisita)} ${m.fuVisita === 1 ? 'visita veio' : 'visitas vieram'} de follow-up</span>`)}
     </div>`;
 
   html += `
@@ -510,6 +550,27 @@ function renderPainel() {
         <div class="legend"><span><i style="background:var(--s-total)"></i>Total</span><span><i style="background:var(--s-closed)"></i>Loja fechada</span></div>
       </div>
       <div class="chart" id="chart-main"></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><div><h2>Funil por etapa</h2><div class="card-sub">Quem pediu orçamento de óculos de grau e até onde chegou</div></div></div>
+        ${funil(m)}
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Onde o cliente parou</h2><div class="card-sub">Última etapa de quem pediu orçamento e não avançou</div></div></div>
+        ${paradas(list)}
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><div><h2>Quando o cliente marcou</h2><div class="card-sub">Visitas de orçamento no 1º atendimento e em cada follow-up</div></div></div>
+        ${quandoMarcou(m)}
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Qualidade dos follow-ups</h2><div class="card-sub">Resultado de cada mensagem enviada pela Ana</div></div>
+          <button class="link" data-go="orcamentos">Ver orçamentos</button></div>
+        ${qualidadeFU(m)}
+      </div>
     </div>
     <div class="grid2">
       <div class="card">
@@ -524,17 +585,10 @@ function renderPainel() {
         <div class="chart" id="chart-hours"></div>
       </div>
     </div>
-    <div class="grid2">
-      <div class="card">
-        <div class="card-head"><div><h2>Follow-up dos orçamentos</h2><div class="card-sub">Quem pediu orçamento e não marcou visita na hora</div></div>
-          <button class="link" data-go="orcamentos">Ver orçamentos</button></div>
-        ${funnel(m)}
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Próximas visitas</h2><div class="card-sub">Marcadas pela Ana</div></div>
-          <button class="link" data-go="visitas">Ver todas</button></div>
-        ${proximas(5)}
-      </div>
+    <div class="card">
+      <div class="card-head"><div><h2>Próximas visitas</h2><div class="card-sub">Marcadas pela Ana</div></div>
+        <button class="link" data-go="visitas">Ver todas</button></div>
+      ${proximas(5)}
     </div>
     <div class="card">
       <div class="card-head"><div><h2>Lentes orçadas</h2><div class="card-sub">Tipo de lente indicado pela receita e pelo uso que o cliente contou</div></div></div>
@@ -586,18 +640,46 @@ function motivoBars(list) {
     <div class="hbar-track"><div class="hbar-fill" style="width:${(n / max) * 100}%"></div></div></div>`).join('');
 }
 
-function funnel(m) {
+// barras horizontais: [rótulo, valor, texto à direita, opacidade]
+const barras = (rows, max) => `<div class="hbars">${rows.map(([l, v, txt, op = 1]) => `
+    <div><div class="hbar-top"><span>${l}</span><span class="num">${txt}</span></div>
+    <div class="hbar-track"><div class="hbar-fill" style="width:${(v / Math.max(1, max)) * 100}%;opacity:${op}"></div></div></div>`).join('')}</div>`;
+const pct = (v, t) => `${fmtInt(t ? (v / t) * 100 : 0)}%`;
+
+function funil(m) {
+  if (!m.pedidos) return '<div class="empty">Nenhum pedido de orçamento no período.</div>';
   const steps = [
-    ['Orçamentos sem visita na hora', m.fuEntrou],
-    ['Receberam follow-up da Ana', m.fuEnviado],
-    ['Responderam', m.fuResp],
-    ['Marcaram visita', m.fuVisita],
+    ['Pediu orçamento', m.pedidos],
+    ['Mandou a receita', m.receitas],
+    ['Recebeu o orçamento', m.orc],
+    ['Marcou visita', m.pedVisita],
+    ['Foi à loja', m.vieram],
   ];
-  const max = Math.max(1, m.fuEntrou);
-  return `<div class="funnel">${steps.map(([l, v]) => `
-    <div class="fstep"><span>${l}</span><span class="fval num">${fmtInt(v)}</span>
-    <div class="fbar"><div style="width:${(v / max) * 100}%"></div></div></div>`).join('')}</div>
-    <div class="fnote">${m.fuVisita ? `${fmtInt(m.fuVisita)} ${m.fuVisita === 1 ? 'cliente voltou' : 'clientes voltaram'} depois do lembrete e ${m.fuVisita === 1 ? 'marcou' : 'marcaram'} visita. Sem o follow-up, esses orçamentos teriam ficado parados.` : 'Os follow-ups saem 1, 3 e 7 dias depois do orçamento, sempre de manhã.'}</div>`;
+  return barras(steps.map(([l, v], i) => [l, v, `<b>${fmtInt(v)}</b>${i ? ` · ${pct(v, m.pedidos)}` : ''}`, 1 - i * 0.13]), m.pedidos);
+}
+
+function paradas(list) {
+  const cont = {};
+  list.forEach(c => { const k = paradaDe(c); if (k) cont[k] = (cont[k] || 0) + 1; });
+  const rows = Object.keys(PARADAS).map(k => [k, cont[k] || 0]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return '<div class="empty">Ninguém parado no período.</div>';
+  const total = rows.reduce((a, x) => a + x[1], 0);
+  return barras(rows.map(([k, v]) => [PARADAS[k], v, `<b>${fmtInt(v)}</b> · ${pct(v, total)}`]), rows[0][1]);
+}
+
+function quandoMarcou(m) {
+  if (!m.pedVisita) return '<div class="empty">Nenhuma visita de orçamento marcada no período.</div>';
+  const rows = [['No 1º atendimento', m.pedVisita - m.fuVisita], ...m.fuPassos.map((x, k) => [`No ${k + 1}º follow-up`, x.vis])];
+  return `${barras(rows.map(([l, v]) => [l, v, `<b>${fmtInt(v)}</b> · ${pct(v, m.pedVisita)}`]), Math.max(...rows.map(x => x[1])))}
+    ${m.fuVisita ? `<div class="fnote">${fmtInt(m.fuVisita)} ${m.fuVisita === 1 ? 'visita veio' : 'visitas vieram'} de clientes que tinham parado de responder.</div>` : ''}`;
+}
+
+function qualidadeFU(m) {
+  if (!m.fuEnviado) return '<div class="empty">Nenhum follow-up enviado ainda. O 1º sai no dia seguinte ao atendimento.</div>';
+  return `<div class="table-wrap"><table class="fu">
+    <thead><tr><th>Follow-up</th><th class="r">Enviados</th><th class="r">Responderam</th><th class="r"><span class="hide-sm">Marcaram visita</span><span class="show-sm">Visitas</span></th></tr></thead>
+    <tbody>${m.fuPassos.map((x, k) => `<tr><td>${k + 1}º<div class="sub">${x.dias === 1 ? '1 dia' : `${x.dias} dias`} depois</div></td><td class="r num">${fmtInt(x.env)}</td><td class="r num">${fmtInt(x.resp)} · ${pct(x.resp, x.env)}</td><td class="r num">${fmtInt(x.vis)} · ${pct(x.vis, x.env)}</td></tr>`).join('')}</tbody>
+  </table></div>`;
 }
 
 function allVisits() {
@@ -620,7 +702,7 @@ function visitRow({ c, v }) {
 }
 
 function lentesTable(list) {
-  const orc = list.filter(c => c.motivo === 'orcamento');
+  const orc = list.filter(hasOrc);
   if (!orc.length) return '<div class="empty">Nenhum orçamento no período.</div>';
   const rows = LENTE_ORDEM.map(k => {
     const l = orc.filter(c => c.lente === k);
@@ -645,7 +727,7 @@ function renderConversas() {
     <tr class="click" data-id="${c.id}">
       <td><div>${esc(c.nome)}</div><div class="sub">${c.tel}</div></td>
       <td><div class="num">${dayLabel(c.t)}, ${hhmm(c.t)}</div>${c.fechada ? `<div class="badges">${nightBadge}</div>` : ''}</td>
-      <td class="hide-sm">${MOTIVOS[c.motivo].label}${c.motivo === 'orcamento' ? `<div class="sub">${LENTES[c.lente].curto}</div>` : ''}</td>
+      <td class="hide-sm">${MOTIVOS[c.motivo].label}${c.motivo === 'orcamento' ? `<div class="sub">${hasOrc(c) ? LENTES[c.lente].curto : hasRx(c) ? 'Receita recebida' : 'Sem a receita ainda'}</div>` : ''}</td>
       <td>${badge(statusOf(c))}</td>
       <td class="r num hide-sm">${c.resp1} s</td>
     </tr>`).join('');
@@ -679,7 +761,7 @@ function orcStatus(c) {
 }
 function renderOrcamentos() {
   const rg = range(period), pr = range(period, 1);
-  const list = convsIn(rg).filter(c => c.motivo === 'orcamento');
+  const list = convsIn(rg).filter(hasOrc);
   const m = metrics(convsIn(rg)), p = metrics(convsIn(pr));
   const emFU = list.filter(c => statusOf(c) === 'emfollowup').length;
   const valorVisita = list.filter(hasVisit).reduce((a, c) => a + c.valor, 0);
@@ -699,7 +781,7 @@ function renderOrcamentos() {
       ${kpi('Orçamentos pela receita', fmtInt(m.orc), chip(m.orc, p.orc))}
       ${kpi('Valor em orçamentos', brlK(m.valor), `${chip(m.valor, p.valor)}<span>lente + armação estimada</span>`)}
       ${kpi('Viraram visita', `${fmtInt(m.orc ? (m.orcVisita / m.orc) * 100 : 0)}%`, `${chip(m.orc ? (m.orcVisita / m.orc) * 100 : 0, p.orc ? (p.orcVisita / p.orc) * 100 : null, { kind: 'pp' })}<span>${brlK(valorVisita)} em visitas</span>`)}
-      ${kpi('Em follow-up agora', fmtInt(emFU), `<span>${fmtInt(m.fuVisita)} já voltaram e marcaram visita</span>`)}
+      ${kpi('Em follow-up agora', fmtInt(emFU), `<span>${fmtInt(list.filter(c => hasVisit(c) && c.visita.fromFU).length)} já voltaram e marcaram visita</span>`)}
     </div>
     <div class="card">
       <div class="filters">
@@ -733,7 +815,7 @@ function renderVisitas() {
       ${kpi('Próximos 7 dias', fmtInt(semana), '<span>visitas e exames na agenda</span>')}
       ${kpi('Marcadas no período', fmtInt(m.visitas), `<span>${fmtInt(m.fechadasVisita)} com a loja fechada</span>`)}
       ${kpi('Comparecimento', `${fmtInt(passadas.length ? (vieram / passadas.length) * 100 : 0)}%`, `<span>${fmtInt(vieram)} de ${fmtInt(passadas.length)} visitas</span>`)}
-      ${kpi('Vieram do follow-up', fmtInt(m.fuVisita), '<span>orçamentos que estavam parados</span>')}
+      ${kpi('Vieram do follow-up', fmtInt(m.fuVisita), '<span>clientes que estavam parados</span>')}
     </div>
     <div class="grid2">
       <div class="card"><div class="card-head"><div><h2>Agenda</h2><div class="card-sub">Lembrete enviado pela Ana no dia anterior</div></div></div>
@@ -762,10 +844,11 @@ function buildChat(c) {
   const visitaMsgs = (motivoTxt) => {
     const v = c.visita;
     if (!v || v.createdAt > NOW) return false;
-    ana(`Tenho horário ${whenTxt(v.at)}${O.lojas.length > 1 ? `, na loja ${v.loja || c.loja}` : ''}. Pode ser?`);
+    const quando = `${WD_LONG[v.at.getDay()]}, ${ddmm(v.at)}, às ${hTxt(v.at)}`; // data fixa: a conversa pode ser antiga
+    ana(`Tenho horário ${quando}${O.lojas.length > 1 ? `, na loja ${v.loja || c.loja}` : ''}. Pode ser?`);
     cli(pick(r, ['Pode ser!', 'Perfeito', 'Pode marcar', 'Ótimo, pode ser']));
-    ana(`Combinado, ${nm}! Te espero ${whenTxt(v.at)}. ${motivoTxt} No dia anterior eu te mando um lembrete por aqui.`);
-    sys(`📅 Visita marcada para ${whenTxt(v.at)} · ficha enviada para a loja`);
+    ana(`Combinado, ${nm}! Te espero ${quando}. ${motivoTxt} No dia anterior eu te mando um lembrete por aqui.`);
+    sys(`📅 Visita marcada para ${quando} · ficha enviada para a loja`);
     return true;
   };
   const transf = txt => { ana('Vou chamar a nossa consultora, que vê isso certinho com você. Só um instante 😊'); sys(`↪ Passado para a consultora · ${txt}`); };
@@ -775,20 +858,35 @@ function buildChat(c) {
     case 'orcamento': {
       msgs[0].text = pick(r, [`${greet(c.t)}! Queria um orçamento de óculos de grau`, 'Oi, quanto fica um óculos de grau?', `${greet(c.t)}, vocês fazem orçamento pela receita?`]);
       ana(`${hello} Me manda uma foto da sua receita que eu já vejo as opções de lente pra você.`, c.resp1);
-      cli('📷 Foto da receita', 60 + r() * 200); msgs[msgs.length - 1].photo = true;
       const rx = c.receita;
-      ana(`Recebi! Conferi aqui:\nOD ${fmtOlho(rx.od)}\nOE ${fmtOlho(rx.oe)}${rx.add ? `\nAdição ${fmtGrau(rx.add)}` : ''}\nEstá certinho?`, 14);
-      cli(pick(r, ['Isso mesmo', 'Sim', 'Isso', 'Certinho']));
-      ana(rx.add ? 'Como a sua receita tem adição, o ideal é a lente multifocal: você enxerga longe e perto com o mesmo óculos. Você usa mais para leitura, computador ou para dirigir?'
-        : rx.alto ? 'Como o seu grau é mais alto, vale uma lente mais fina e leve, que fica mais bonita na armação. Você usa o óculos o dia todo?'
-        : 'Você usa o óculos mais para tela, para dirigir ou no dia a dia?');
-      cli(c.uso);
-      ana(`Para esse uso, tenho duas opções:\n• ${LENTES[c.lente].nome}: a partir de ${brl(LENTES[c.lente].preco)} o par\n• ${LENTES[c.alt].nome}: a partir de ${brl(LENTES[c.alt].preco)} o par\nAs armações ficam ${O.armTxt}. Quer passar na loja para escolher a armação?`);
+      const mandaReceita = () => {
+        cli('📷 Foto da receita', 60 + r() * 200); msgs[msgs.length - 1].photo = true;
+        ana(`Recebi! Conferi aqui:\nOD ${fmtOlho(rx.od)}\nOE ${fmtOlho(rx.oe)}${rx.add ? `\nAdição ${fmtGrau(rx.add)}` : ''}\nEstá certinho?`, 14);
+        cli(pick(r, ['Isso mesmo', 'Sim', 'Isso', 'Certinho']));
+        ana(rx.add ? 'Como a sua receita tem adição, o ideal é a lente multifocal: você enxerga longe e perto com o mesmo óculos. Você usa mais para leitura, computador ou para dirigir?'
+          : rx.alto ? 'Como o seu grau é mais alto, vale uma lente mais fina e leve, que fica mais bonita na armação. Você usa o óculos o dia todo?'
+          : 'Você usa o óculos mais para tela, para dirigir ou no dia a dia?');
+      };
+      const passaOrcamento = () => {
+        cli(c.uso);
+        ana(`Para esse uso, tenho duas opções:\n• ${LENTES[c.lente].nome}: a partir de ${brl(LENTES[c.lente].preco)} o par\n• ${LENTES[c.alt].nome}: a partir de ${brl(LENTES[c.alt].preco)} o par\nAs armações ficam ${O.armTxt}. Quer passar na loja para escolher a armação?`);
+      };
+      if (c.parou !== 'receita') mandaReceita();
+      if (!c.parou) passaOrcamento();
       if (c.final === 'transferido') { cli('Tem desconto à vista? Parcela em quantas vezes?'); transf(c.transf); break; }
       if (c.visita && !c.visita.fromFU) { cli(pick(r, ['Quero sim', 'Quero, quando posso ir?', 'Pode ser'])); visitaMsgs('Já deixei a sua receita e o orçamento separados aqui.'); break; }
-      cli(pick(r, ['Vou pensar e te aviso', 'Vou ver com meu marido e te falo', 'Deixa eu me organizar e te chamo', 'Ok, obrigado']));
-      ana('Claro! Qualquer dúvida é só me chamar por aqui 😊');
-      const textos = [
+      if (c.parou === 'receita' && r() < 0.5) cli(pick(r, ['Vou procurar aqui e já te mando', 'Tá em casa, mando mais tarde']));
+      if (!c.parou) cli(pick(r, ['Vou pensar e te aviso', 'Vou ver com meu marido e te falo', 'Deixa eu me organizar e te chamo', 'Ok, obrigado']));
+      if (!c.parou) ana('Claro! Qualquer dúvida é só me chamar por aqui 😊');
+      const textos = c.parou === 'receita' ? [
+        `Oi, ${nm}! Conseguiu achar a sua receita? Me manda a foto que eu já te passo as opções de lente 😊`,
+        `${nm}, com a foto da receita eu consigo te passar o valor na hora. Quer me mandar por aqui?`,
+        `Oi, ${nm}! Vou encerrar o seu atendimento por aqui, tá? Quando estiver com a receita, é só me mandar que eu faço o orçamento.`,
+      ] : c.parou === 'uso' ? [
+        `Oi, ${nm}! Já estou com a sua receita aqui. Só me conta como você usa o óculos no dia a dia, pra eu indicar a lente certa 😊`,
+        `${nm}, falta só essa informação pra eu fechar o seu orçamento. Você usa mais para tela, para dirigir ou para leitura?`,
+        `Oi, ${nm}! Vou encerrar o seu atendimento por aqui, tá? A sua receita fica guardada, é só chamar que eu te passo o orçamento.`,
+      ] : [
         `Oi, ${nm}! Conseguiu pensar no orçamento das lentes? Se quiser, separo um horário pra você ver as armações 😊`,
         `${nm}, as opções que te passei continuam valendo. Quer que eu reserve um horário essa semana?`,
         `Oi, ${nm}! Vou encerrar o seu orçamento por aqui, tá? Se precisar, é só chamar que eu retomo de onde paramos.`,
@@ -799,7 +897,11 @@ function buildChat(c) {
         sys(`Follow-up ${k + 1} de 3`);
         if (c.respStep === k && c.respondedAt <= NOW) {
           at(c.respondedAt);
-          if (c.visita) { msgs.push({ from: 'cli', text: pick(r, ['Oi! Consigo passar essa semana sim', 'Oi Ana, quero sim! Quando tem horário?', 'Pode marcar pra mim']), t: new Date(t) }); visitaMsgs('Já deixei a sua receita e o orçamento separados aqui.'); }
+          if (c.visita && c.parou) {
+            if (c.parou === 'receita') mandaReceita();
+            passaOrcamento();
+            cli('Quero sim, quando posso ir?'); visitaMsgs('Já deixei a sua receita e o orçamento separados aqui.');
+          } else if (c.visita) { msgs.push({ from: 'cli', text: pick(r, ['Oi! Consigo passar essa semana sim', 'Oi Ana, quero sim! Quando tem horário?', 'Pode marcar pra mim']), t: new Date(t) }); visitaMsgs('Já deixei a sua receita e o orçamento separados aqui.'); }
           else { msgs.push({ from: 'cli', text: pick(r, ['Obrigado, mas por enquanto não vou fazer', 'Acabei deixando pra depois', 'Já resolvi, obrigada!']), t: new Date(t) }); ana('Imagina! Quando precisar, é só chamar 😊'); }
           break;
         }
@@ -873,18 +975,19 @@ function openConv(id) {
     if (m.from === 'sys') return `${sep}<div class="sys">${esc(m.text)}</div>`;
     return `${sep}<div class="msg ${m.from}${m.photo ? ' photo' : ''}">${esc(m.text)}<time>${hhmm(m.t)}</time></div>`;
   }).join('');
-  const rx = c.receita;
+  const rx = hasRx(c) ? c.receita : null;
+  const parada = paradaDe(c);
   const rxTable = rx ? `<h3>Receita lida pela Ana</h3>
     <table class="rx"><thead><tr><th></th><th>Esf.</th><th>Cil.</th><th>Eixo</th></tr></thead><tbody>
     <tr><th>OD</th><td>${fmtGrau(rx.od.esf)}</td><td>${rx.od.cil ? fmtGrau(rx.od.cil) : '—'}</td><td>${rx.od.eixo ? rx.od.eixo + '°' : '—'}</td></tr>
     <tr><th>OE</th><td>${fmtGrau(rx.oe.esf)}</td><td>${rx.oe.cil ? fmtGrau(rx.oe.cil) : '—'}</td><td>${rx.oe.eixo ? rx.oe.eixo + '°' : '—'}</td></tr>
     </tbody></table>${rx.add ? `<div style="margin-top:6px">Adição: <b>${fmtGrau(rx.add)}</b></div>` : ''}
-    <h3>Orçamento</h3><dl>
+    ${hasOrc(c) ? `<h3>Orçamento</h3><dl>
       <dt>Lente</dt><dd>${LENTES[c.lente].nome}</dd>
       <dt>Valor</dt><dd>${brl(LENTES[c.lente].preco)} + armação</dd>
       <dt>Estimado</dt><dd>${brl(c.valor)}</dd>
       <dt>Uso</dt><dd>${esc(c.uso)}</dd>
-    </dl>` : '';
+    </dl>` : ''}` : '';
   const v = c.visita && c.visita.createdAt <= NOW ? c.visita : null;
   const visitBlock = v ? `<h3>Visita</h3><dl>
       <dt>Quando</dt><dd>${whenTxt(v.at)}</dd>
@@ -904,6 +1007,7 @@ function openConv(id) {
           <dt>Loja</dt><dd>${c.fechada ? 'Fechada' : 'Aberta'}</dd>
           <dt>1ª resposta</dt><dd>${c.resp1} segundos</dd>
           <dt>Resultado</dt><dd>${badge(st)}</dd>
+          ${parada ? `<dt>Parou em</dt><dd>${PARADAS[parada]}</dd>` : ''}
         </dl>
         ${rxTable}${visitBlock}
       </div>
